@@ -30,18 +30,18 @@ export function LandingNav() {
           <span className="font-bold text-navy-900">BeatAhead</span>
         </Link>
 
-        <div className="hidden md:flex items-center gap-6">
+        <div className="hidden lg:flex items-center gap-6">
           {links.map((link) => (
-            <Link key={link.href} href={link.href} className="text-sm text-navy-600 hover:text-navy-900 font-medium">
+            <Link key={link.href} href={link.href} className="text-sm text-navy-600 hover:text-navy-900 font-medium whitespace-nowrap">
               {link.label}
             </Link>
           ))}
-          <LanguageSelector compact className="border-l border-navy-200 ps-3" />
+          <LanguageSelector compact className="border-l border-navy-200 ps-3 shrink-0" />
 
           {isSignedIn ? (
             <>
               <Link href="/dashboard">
-                <Button size="sm" className="gap-1.5 font-semibold">
+                <Button size="sm" className="gap-1.5 font-semibold whitespace-nowrap">
                   {t("common.openDashboard")}
                   <ArrowRight className="w-3.5 h-3.5" />
                 </Button>
@@ -50,12 +50,12 @@ export function LandingNav() {
             </>
           ) : (
             <>
-              <Link href="/sign-in" className="text-sm text-navy-700 hover:text-navy-900 font-semibold flex items-center gap-1">
-                <LogIn className="w-4 h-4" />
+              <Link href="/sign-in" className="text-sm text-navy-700 hover:text-navy-900 font-semibold flex items-center gap-1 whitespace-nowrap">
+                <LogIn className="w-4 h-4 shrink-0" />
                 {t("common.signIn")}
               </Link>
               <Link href="/sign-up">
-                <Button size="sm" className="font-semibold shadow-sm">
+                <Button size="sm" className="font-semibold shadow-sm whitespace-nowrap">
                   {t("common.getStarted")}
                 </Button>
               </Link>
@@ -65,7 +65,7 @@ export function LandingNav() {
 
         <button
           onClick={() => setOpen(true)}
-          className="md:hidden p-2 rounded-lg hover:bg-navy-50 text-navy-600"
+          className="lg:hidden p-2 rounded-lg hover:bg-navy-50 text-navy-600"
           aria-label={t("common.openMenu")}
         >
           <Menu className="w-5 h-5" />
@@ -73,7 +73,7 @@ export function LandingNav() {
       </div>
 
       {open && (
-        <div className="md:hidden fixed inset-0 z-50 bg-black/40" onClick={() => setOpen(false)}>
+        <div className="lg:hidden fixed inset-0 z-50 bg-black/40" onClick={() => setOpen(false)}>
           <div
             className="absolute right-0 top-0 bottom-0 w-72 bg-white shadow-elevated"
             onClick={(e) => e.stopPropagation()}

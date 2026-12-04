@@ -23,12 +23,9 @@ export default function LandingPage() {
       <LandingNav />
 
       {/* Hero */}
-      <section className="relative overflow-hidden pt-32 pb-16 px-4 lg:px-8 bg-white min-h-[680px] lg:min-h-[720px]">
-        <div className="absolute inset-y-20 right-0 w-full lg:w-[66%] opacity-80 lg:opacity-100">
-          <HeroVisualization className="h-full" />
-        </div>
-        <div className="relative max-w-7xl mx-auto">
-          <div className="max-w-2xl">
+      <section className="relative overflow-hidden pt-28 pb-16 px-4 lg:px-8 bg-white">
+        <div className="max-w-7xl mx-auto grid lg:grid-cols-12 gap-10 lg:gap-8 items-center">
+          <div className="lg:col-span-6">
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
@@ -78,7 +75,9 @@ export default function LandingPage() {
                 {t("landing.researchDisclaimer")}
               </p>
             </motion.div>
-
+          </div>
+          <div className="lg:col-span-6">
+            <HeroVisualization className="rounded-2xl border border-navy-100/70 shadow-sm" />
           </div>
         </div>
       </section>

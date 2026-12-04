@@ -17,11 +17,26 @@ export function PWAInstallPrompt() {
         (window.navigator as any).standalone === true);
     setIsStandalone(Boolean(isApp));
 
-    // Register service worker if supported
+    // Register & update service worker immediately so stale HTML caches are purged
+    let handleControllerChange: (() => void) | undefined;
     if (typeof window !== "undefined" && "serviceWorker" in navigator) {
-      navigator.serviceWorker.register("/sw.js").catch((err) => {
-        console.warn("SW registration error:", err);
-      });
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      handleControllerChange = () => {
+        if (hadController && !sessionStorage.getItem("beatahead_sw_reloaded")) {
+          sessionStorage.setItem("beatahead_sw_reloaded", "1");
+          window.location.reload();
+        }
+      };
+      navigator.serviceWorker.addEventListener("controllerchange", handleControllerChange);
+
+      navigator.serviceWorker
+        .register("/sw.js", { updateViaCache: "none" })
+        .then((reg) => {
+          reg.update().catch(() => {});
+        })
+        .catch((err) => {
+          console.warn("SW registration error:", err);
+        });
     }
 
     const handler = (e: any) => {
@@ -37,6 +52,9 @@ export function PWAInstallPrompt() {
 
     return () => {
       window.removeEventListener("beforeinstallprompt", handler);
+      if (handleControllerChange && "serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("controllerchange", handleControllerChange);
+      }
     };
   }, []);
 
