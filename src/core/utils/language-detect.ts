@@ -51,8 +51,10 @@ const SCRIPT_RANGES: Array<{ code: string; regex: RegExp }> = [
   { code: 'ja-JP', regex: /[\u3040-\u30FF\u31F0-\u31FF]/g },
 ];
 
+// \u0933 (ळ) is uniquely Marathi (absent in Hindi), plus unmistakable Marathi function words.
+// Do NOT match loanword vowel signs (\u0945/\u0949) since Hindi uses them heavily (e.g. डॉक्टर, कॉल, मेटाबॉलिज्म).
 const MARATHI_MARKERS =
-  /[\u0933\u0945\u0949\u0972]|(?:^|\s)(?:आहे|आहेत|नाही|तुम्ही|तुम्हाला|माझे|माझ्या|किती|कसे|काय|असते|सांगा|तुमच्या|याबद्दल)(?=\s|[.,?!।]|$)/u;
+  /\u0933|(?:^|\s)(?:आहे|आहेत|नाही|तुम्ही|तुम्हाला|माझे|माझ्या|किती|कसे|काय|असते|सांगा|तुमच्या|याबद्दल|इतके|म्हणून)(?=\s|[.,?!।]|$)/u;
 
 function detectEuropeanLatinLanguage(text: string): string | undefined {
   const lower = text.toLowerCase();
