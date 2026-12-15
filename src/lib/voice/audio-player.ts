@@ -20,7 +20,7 @@ export function unlockAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
 
   try {
-    if (!sharedAudioCtx) {
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
       const AudioCtxClass =
         window.AudioContext || (window as any).webkitAudioContext;
       if (AudioCtxClass) {

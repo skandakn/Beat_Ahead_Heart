@@ -42,6 +42,7 @@ import {
   type VoiceTurnLatencyMetrics,
 } from '@/lib/voice/stream-client';
 import type { ClinicalTelemetryContext } from '@/core/types/providers';
+import { VoiceLevelBars } from '@/components/voice/VoiceLevelBars';
 
 interface SymptomState {
   value: any;
@@ -256,13 +257,17 @@ export function CardiacVoiceWidget() {
       const echoCheck = filterAcousticEcho(trimmed, recentAssistantTextsRef.current);
       if (echoCheck.isFullEcho) {
         console.log('[Widget Echo Filter] Dropped assistant speaker echo:', trimmed);
+        if (isConnectedRef.current && !isPlayingRef.current) {
+          speechRecorderRef.current?.start();
+        }
         return;
       }
 
       const cleanText = echoCheck.isPartialEcho ? echoCheck.cleanedText : trimmed;
       if (!cleanText || cleanText.length < 1) return;
 
-      // Stop any lingering audio or active stream immediately (instant barge-in)
+      // Stop any lingering audio/mic or active stream immediately (instant barge-in)
+      speechRecorderRef.current?.stop();
       unlockAudioContext();
       stopCurrentAudio();
 
@@ -429,6 +434,9 @@ export function CardiacVoiceWidget() {
         setIsThinking(false);
         console.error('Turn processing error:', err);
         setStatusMessage('Error processing turn: ' + err.message);
+        if (isConnectedRef.current && !isPlayingRef.current) {
+          speechRecorderRef.current?.start();
+        }
       } finally {
         if (streamAbortRef.current === abortController) {
           streamAbortRef.current = null;
@@ -499,8 +507,10 @@ export function CardiacVoiceWidget() {
       });
 
       lastAssistantTextRef.current = DEFAULT_CARDIAC_GREETING;
-      playAssistantAudio(null, DEFAULT_CARDIAC_GREETING);
-      ensureSpeechRecorder(newCallId);
+      // Start microphone capture immediately inside the user gesture instead of blocking on SpeechSynthesis
+      const recorder = ensureSpeechRecorder(newCallId);
+      recorder.setLanguageCode(languageCodeRef.current);
+      void recorder.start();
 
       fetch('/api/voice/chat', {
         method: 'POST',
@@ -560,7 +570,9 @@ export function CardiacVoiceWidget() {
       setIsListening(false);
     } else {
       stopCurrentAudio();
-      ensureSpeechRecorder().start();
+      const recorder = ensureSpeechRecorder();
+      recorder.setLanguageCode(languageCodeRef.current);
+      void recorder.start();
     }
   }, [ensureSpeechRecorder, isListening, startCall, stopCurrentAudio]);
 
@@ -601,6 +613,10 @@ export function CardiacVoiceWidget() {
               setIsOpen(true);
               if (!isConnectedRef.current) {
                 startCall();
+              } else {
+                const recorder = ensureSpeechRecorder();
+                recorder.setLanguageCode(languageCodeRef.current);
+                void recorder.start();
               }
             }}
             aria-label="Open 24/7 Beat Ahead Assistant"
@@ -674,7 +690,11 @@ export function CardiacVoiceWidget() {
                   <ExternalLink className="h-4 w-4" />
                 </Link>
                 <button
-                  onClick={() => setIsOpen(false)}
+                  onClick={() => {
+                    stopCurrentAudio();
+                    speechRecorderRef.current?.stop();
+                    setIsOpen(false);
+                  }}
                   aria-label="Close assistant"
                   className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
                 >
@@ -844,7 +864,8 @@ export function CardiacVoiceWidget() {
                   ) : isListening ? (
                     <span className="flex items-center gap-1.5 text-amber-400 font-semibold">
                       <Mic className="h-3.5 w-3.5 animate-pulse text-red-400" />
-                      <span>Listening... {micAudioLevel > 0.05 ? '(Voice detected)' : '(Speak now)'}</span>
+                      <VoiceLevelBars level={micAudioLevel} />
+                      <span>Listening... {micAudioLevel > 0.04 ? '(Voice detected)' : '(Speak now)'}</span>
                     </span>
                   ) : isThinking ? (
                     <span className="flex items-center gap-1.5 text-blue-400 font-semibold animate-pulse">

@@ -20,6 +20,7 @@ import {
   UserCheck,
   Stethoscope,
   Sparkles,
+  X,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -41,6 +42,7 @@ import {
   type VoiceTurnLatencyMetrics,
 } from '@/lib/voice/stream-client';
 import type { ClinicalTelemetryContext } from '@/core/types/providers';
+import { VoiceLevelBars } from '@/components/voice/VoiceLevelBars';
 
 const HELPLINE_LANGUAGES = [
   { code: 'auto', label: 'Auto (All Languages)' },
@@ -103,6 +105,8 @@ export default function HelplinePage() {
   }, [transcripts]);
   const [extractedData, setExtractedData] = useState<Record<string, any>>({});
   const [inputMessage, setInputMessage] = useState('');
+  const [micAudioLevel, setMicAudioLevel] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
   const [turnMetrics, setTurnMetrics] = useState<VoiceTurnLatencyMetrics | null>(null);
 
   const speechRecorderRef = useRef<SpeechRecorder | null>(null);
@@ -211,8 +215,7 @@ export default function HelplinePage() {
         },
       ]);
 
-      playAssistantAudio(null, DEFAULT_GREETING);
-
+      setMicError(null);
       if (!speechRecorderRef.current) {
         speechRecorderRef.current = new SpeechRecorder({
           languageCode: languageCodeRef.current,
@@ -234,8 +237,16 @@ export default function HelplinePage() {
               sttStartRef.current = 0;
             }
           },
+          onError: (err) => {
+            setMicError(err);
+          },
+          onAudioLevel: (lvl) => {
+            setMicAudioLevel(lvl);
+          },
         });
       }
+      speechRecorderRef.current.setLanguageCode(languageCodeRef.current);
+      void speechRecorderRef.current.start();
 
       fetch('/api/voice/chat', {
         method: 'POST',
@@ -284,13 +295,17 @@ export default function HelplinePage() {
     const echoCheck = filterAcousticEcho(clean, recentAssistantTextsRef.current);
     if (echoCheck.isFullEcho) {
       console.log('[Helpline Echo Filter] Discarded assistant echo:', clean);
+      if (isConnectedRef.current && !isPlayingRef.current) {
+        speechRecorderRef.current?.start();
+      }
       return;
     }
 
     const textToSend = echoCheck.isPartialEcho ? echoCheck.cleanedText : clean;
     if (!textToSend || textToSend.length < 1) return;
 
-    // Instant barge-in: abort active stream + stop queued audio immediately
+    // Instant barge-in: pause passive mic + abort active stream + stop queued audio immediately
+    speechRecorderRef.current?.stop();
     unlockAudioContext();
     stopCurrentAudio();
 
@@ -430,6 +445,10 @@ export default function HelplinePage() {
       }
       queue.stopAll();
       setIsThinking(false);
+      setMicError(err?.message || 'Error connecting to assistant stream');
+      if (isConnectedRef.current && !isPlayingRef.current) {
+        speechRecorderRef.current?.start();
+      }
     } finally {
       if (streamAbortRef.current === abortController) {
         streamAbortRef.current = null;
@@ -593,7 +612,9 @@ export default function HelplinePage() {
                       </span>
                     ) : isListening ? (
                       <span className="flex items-center gap-1.5 text-amber-400 font-semibold">
-                        <Mic className="h-4 w-4 animate-pulse" /> Microphone Active (Listening)
+                        <Mic className="h-4 w-4 animate-pulse text-red-400" />
+                        <VoiceLevelBars level={micAudioLevel} />
+                        <span>Microphone Active {micAudioLevel > 0.04 ? '(Voice detected)' : '(Speak now)'}</span>
                       </span>
                     ) : isThinking ? (
                       <span className="flex items-center gap-1.5 text-blue-400 font-semibold">
@@ -612,6 +633,19 @@ export default function HelplinePage() {
                       {turnMetrics.modelUsed && <span className="text-slate-500">({turnMetrics.modelUsed})</span>}
                     </div>
                   )}
+                </div>
+              )}
+
+              {micError && (
+                <div className="bg-amber-950/80 border-t border-amber-600/40 px-4 py-1.5 text-xs text-amber-300 flex items-center justify-between gap-2">
+                  <span className="truncate">{micError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMicError(null)}
+                    className="text-amber-400 hover:text-white shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               )}
 
@@ -637,8 +671,9 @@ export default function HelplinePage() {
                 <button
                   type="button"
                   onClick={() => {
+                    setMicError(null);
                     unlockAudioContext();
-                    if (!isConnected) {
+                    if (!isConnectedRef.current) {
                       startSession();
                     } else if (isListening) {
                       if (speechRecorderRef.current) {
@@ -648,7 +683,8 @@ export default function HelplinePage() {
                     } else {
                       stopCurrentAudio();
                       if (speechRecorderRef.current) {
-                        speechRecorderRef.current.start();
+                        speechRecorderRef.current.setLanguageCode(languageCodeRef.current);
+                        void speechRecorderRef.current.start();
                       }
                     }
                   }}
@@ -656,13 +692,15 @@ export default function HelplinePage() {
                     "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-all shadow-xs border",
                     isListening
                       ? "bg-red-600 text-white border-red-500 animate-pulse ring-2 ring-red-400"
+                      : isTranscribing
+                      ? "bg-sky-600 text-white border-sky-500 animate-pulse"
                       : isConnected
                       ? "bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white"
                       : "bg-red-600/20 text-red-400 border-red-500/30 hover:bg-red-600 hover:text-white"
                   )}
                   title={
                     isListening
-                      ? "Microphone is listening (click to pause)"
+                      ? "Microphone is listening (click to send now)"
                       : isConnected
                       ? "Click to talk (Microphone)"
                       : "Click to start live voice call"
@@ -670,6 +708,8 @@ export default function HelplinePage() {
                 >
                   {isListening ? (
                     <Mic className="h-4 w-4 text-white animate-pulse" />
+                  ) : isTranscribing ? (
+                    <Sparkles className="h-4 w-4 text-white animate-spin" />
                   ) : (
                     <Mic className="h-4 w-4" />
                   )}

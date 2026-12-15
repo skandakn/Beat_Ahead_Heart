@@ -38,8 +38,9 @@ export function normalizeAcoustic(text: string): string {
   return text
     .toLowerCase()
     .replace(/[’']/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    // Phonetic corrections for common browser STT interpretations of ElevenLabs audio
+    // Preserve Unicode letters (\p{L}), combining vowel marks (\p{M} for Indic scripts), and digits (\p{N})
+    .replace(/[^\p{L}\p{N}\p{M}\s]/gu, ' ')
+    // Phonetic corrections for common browser STT interpretations of synthesized audio
     .replace(/\bbeta\s+head\b/g, 'beatahead')
     .replace(/\bbeat\s+ahead\b/g, 'beatahead')
     .replace(/\bi\s+m\b/g, 'i am')
@@ -82,7 +83,7 @@ export function filterAcousticEcho(
   }
 
   const normCaller = normalizeAcoustic(cleanCaller);
-  if (!normCaller || normCaller.length < 2) {
+  if (!normCaller) {
     return { isFullEcho: true, isPartialEcho: false, cleanedText: '' };
   }
 

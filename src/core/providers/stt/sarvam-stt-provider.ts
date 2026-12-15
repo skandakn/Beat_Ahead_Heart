@@ -62,19 +62,45 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
         ? format.languageCode
         : this.languageCode;
 
-    const formData = new FormData();
-    formData.append('file', new Blob([new Uint8Array(payloadBuffer)], { type: mimeType }), `audio_${Date.now()}.${ext}`);
-    formData.append('model', this.model);
-    formData.append('language_code', requestedLang);
-    formData.append('mode', this.mode);
+    const buildFormData = () => {
+      const formData = new FormData();
+      formData.append('file', new Blob([new Uint8Array(payloadBuffer)], { type: mimeType }), `audio_${Date.now()}.${ext}`);
+      formData.append('model', this.model);
+      formData.append('language_code', requestedLang);
+      formData.append('mode', this.mode);
+      return formData;
+    };
 
-    const response = await fetch(this.baseUrl, {
-      method: 'POST',
-      headers: {
-        'api-subscription-key': this.apiKey,
-      },
-      body: formData,
-    });
+    let response: Response | null = null;
+    let lastNetworkErr: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetch(this.baseUrl, {
+          method: 'POST',
+          headers: {
+            'api-subscription-key': this.apiKey,
+          },
+          body: buildFormData(),
+        });
+        if (response.status >= 500 && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 150));
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastNetworkErr = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 150));
+          continue;
+        }
+      }
+    }
+
+    if (!response) {
+      throw lastNetworkErr instanceof Error
+        ? lastNetworkErr
+        : new Error('Sarvam STT network request failed');
+    }
 
     if (!response.ok) {
       const errText = await response.text();

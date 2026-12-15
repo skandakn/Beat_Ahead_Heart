@@ -25,26 +25,53 @@ export async function POST(request: Request) {
 
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
-    const encoding = inferAudioEncoding(file);
+    if (buffer.length < 150) {
+      return NextResponse.json({
+        text: '',
+        isFinal: false,
+        durationMs: 0,
+        languageCode,
+        provider: 'none',
+      });
+    }
 
+    const encoding = inferAudioEncoding(file);
     const stt = process.env.SARVAM_API_KEY ? new SarvamSTTProvider() : null;
-    const result = stt
-      ? await stt.transcribeAudioChunk(buffer, {
+
+    let result;
+    let providerName = stt ? stt.name : 'GroqWhisper';
+    if (stt) {
+      try {
+        result = await stt.transcribeAudioChunk(buffer, {
           encoding,
           sampleRate: 16000,
           languageCode,
-        })
-      : await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
-          encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
-          sampleRate: 16000,
         });
+      } catch (sarvamErr: any) {
+        if (process.env.GROQ_API_KEY) {
+          console.warn('[Transcribe API] Sarvam STT failed, falling back to GroqWhisper:', sarvamErr?.message);
+          providerName = 'GroqWhisper';
+          result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
+            encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
+            sampleRate: 16000,
+          });
+        } else {
+          throw sarvamErr;
+        }
+      }
+    } else {
+      result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
+        encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
+        sampleRate: 16000,
+      });
+    }
 
     return NextResponse.json({
       text: result.text,
       isFinal: result.isFinal,
       durationMs: result.durationMs,
       languageCode: result.detectedLanguage,
-      provider: stt ? stt.name : 'GroqWhisper',
+      provider: providerName,
     });
   } catch (error: any) {
     console.error('[Transcribe API] Error:', error.message);
