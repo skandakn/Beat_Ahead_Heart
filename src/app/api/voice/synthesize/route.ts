@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ElevenLabsProvider } from '@/core/providers/tts/elevenlabs-provider';
+import { SarvamTTSProvider } from '@/core/providers/tts/sarvam-tts-provider';
 
 export async function POST(request: Request) {
   try {
@@ -9,10 +10,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Missing text parameter' }, { status: 400 });
     }
 
-    const tts = new ElevenLabsProvider({
-      defaultVoiceId: voiceId || process.env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb',
-      model: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
-    });
+    const tts = process.env.SARVAM_API_KEY
+      ? new SarvamTTSProvider({
+          defaultSpeaker: voiceId || process.env.SARVAM_TTS_SPEAKER || 'shubh',
+          model: process.env.SARVAM_TTS_MODEL || 'bulbul:v3',
+        })
+      : new ElevenLabsProvider({
+          defaultVoiceId: voiceId || process.env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb',
+          model: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
+        });
 
     const audioBuffer = await tts.synthesizeSpeech(text);
 

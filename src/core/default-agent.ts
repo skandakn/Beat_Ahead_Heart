@@ -278,8 +278,12 @@ CRITICAL CLINICAL RULES:
       language: process.env.DEFAULT_LANGUAGE || 'en',
       extractionSchema: cardiacExtractionSchema,
       tools: cardiacTools,
-      voiceId: process.env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb',
-      ttsModel: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
+      voiceId: process.env.SARVAM_API_KEY
+        ? process.env.SARVAM_TTS_SPEAKER || 'shubh'
+        : process.env.ELEVENLABS_VOICE_ID || 'JBFqnCBsd6RMkjVDRZzb',
+      ttsModel: process.env.SARVAM_API_KEY
+        ? process.env.SARVAM_TTS_MODEL || 'bulbul:v3'
+        : process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
       escalationRules: [
         {
           id: 'acute_chest_pain_emergency',

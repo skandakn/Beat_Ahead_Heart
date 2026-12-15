@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GroqWhisperProvider } from '@/core/providers/stt/groq-whisper-provider';
+import { SarvamSTTProvider } from '@/core/providers/stt/sarvam-stt-provider';
 
 export async function POST(request: Request) {
   try {
@@ -13,8 +14,8 @@ export async function POST(request: Request) {
     const arrayBuffer = await file.arrayBuffer();
     const buffer = Buffer.from(arrayBuffer);
 
-    const whisper = new GroqWhisperProvider();
-    const result = await whisper.transcribeAudioChunk(buffer, {
+    const stt = process.env.SARVAM_API_KEY ? new SarvamSTTProvider() : new GroqWhisperProvider();
+    const result = await stt.transcribeAudioChunk(buffer, {
       encoding: 'webm',
       sampleRate: 16000,
     });
@@ -23,6 +24,7 @@ export async function POST(request: Request) {
       text: result.text,
       isFinal: result.isFinal,
       durationMs: result.durationMs,
+      provider: stt.name,
     });
   } catch (error: any) {
     console.error('[Transcribe API] Error:', error.message);

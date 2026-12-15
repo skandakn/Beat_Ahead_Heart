@@ -15,8 +15,10 @@ import {
 } from '../types/providers';
 
 import { GroqWhisperProvider } from '../providers/stt/groq-whisper-provider';
+import { SarvamSTTProvider } from '../providers/stt/sarvam-stt-provider';
 import { GeminiProvider } from '../providers/llm/gemini-provider';
 import { ElevenLabsProvider } from '../providers/tts/elevenlabs-provider';
+import { SarvamTTSProvider } from '../providers/tts/sarvam-tts-provider';
 import { ExotelProvider } from '../providers/telephony/exotel-provider';
 import { LocalStorageProvider } from '../providers/storage/local-storage';
 import { TelegramProvider } from '../providers/notification/telegram-provider';
@@ -59,10 +61,14 @@ export class VoiceAgent {
   constructor(config: VoiceAgentConfig) {
     this.config = config;
 
-    // Initialize or inject providers
-    this.sttProvider = config.providers?.stt || new GroqWhisperProvider();
+    // Initialize or inject providers (prefer Sarvam AI when SARVAM_API_KEY is configured)
+    this.sttProvider =
+      config.providers?.stt ||
+      (process.env.SARVAM_API_KEY ? new SarvamSTTProvider() : new GroqWhisperProvider());
     this.llmProvider = config.providers?.llm || new GeminiProvider();
-    this.ttsProvider = config.providers?.tts || new ElevenLabsProvider();
+    this.ttsProvider =
+      config.providers?.tts ||
+      (process.env.SARVAM_API_KEY ? new SarvamTTSProvider() : new ElevenLabsProvider());
     this.telephonyProvider = config.providers?.telephony || new ExotelProvider();
     this.storageProvider = config.providers?.storage || new LocalStorageProvider();
     this.notificationProvider = config.providers?.notification || new TelegramProvider();
