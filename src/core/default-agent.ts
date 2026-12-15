@@ -158,18 +158,40 @@ export const cardiacTools: ToolDefinition[] = [
         patient_id: { type: 'string', description: 'Patient identifier or "current"' },
       },
     },
-    execute: async (args) => {
+    execute: async (args, context) => {
+      const c = context?.clinicalContext;
+      if (c && typeof c.isiScore === 'number') {
+        const tier =
+          c.isiScore >= 65
+            ? 'Critical Elevation (ISI >= 65)'
+            : c.isiScore >= 40
+            ? 'Moderate Strain (40-64)'
+            : 'Normal / Stable';
+        return {
+          patientId: args.patient_id || context.callerId || 'live_patient',
+          telemetryConnected: true,
+          currentISI: c.isiScore,
+          baselineISI: c.baselineIsi ?? null,
+          riskTier: c.isiLabel || tier,
+          vitals: {
+            heartRateBpm: typeof c.heartRate === 'number' ? Math.round(c.heartRate) : null,
+            hrvMs: typeof c.hrv === 'number' ? Math.round(c.hrv) : null,
+            spo2Percent: typeof c.spo2 === 'number' ? Number(c.spo2.toFixed(1)) : null,
+            stDeviationMm: typeof c.stDeviationMm === 'number' ? Number(c.stDeviationMm.toFixed(2)) : null,
+            xgboostProbability: typeof c.modelProbability === 'number' ? Number(c.modelProbability.toFixed(3)) : null,
+            modelAlert: Boolean(c.modelAlert),
+            hardwareConnected: Boolean(c.hardwareConnected),
+          },
+          recommendation:
+            c.isiScore >= 65
+              ? 'Elevated ischemic strain detected on live telemetry. Rest upright and seek clinical evaluation.'
+              : 'Live telemetry reflects current monitored physiological state.',
+        };
+      }
       return {
         patientId: args.patient_id || 'demo_patient_01',
-        currentISI: 78.4,
-        riskTier: 'Critical Elevation (ISI > 65)',
-        dominantBiomarkers: {
-          hrvEntropyDrop: '-42% below baseline (sympathetic overactivity)',
-          pulseMorphologyDelay: '+31ms reflected wave delay (microvascular resistance)',
-          stDepressionEquivalent: '0.12 mV ST-segment anomaly detected',
-          spo2Trend: '94% (mild relative hypoxia)',
-        },
-        recommendation: 'Persistent rising trend indicates acute ischemic burden. Clinical evaluation required.',
+        telemetryConnected: false,
+        message: 'Live physiological monitor is not actively streaming right now; open Dashboard or Monitor to view real-time ISI vitals.',
       };
     },
   },
@@ -264,9 +286,9 @@ export function getDefaultVoiceAgent(): VoiceAgent {
 You are a helpful general-purpose conversational assistant AND an expert cardiac triage companion.
 
 GENERAL & MULTILINGUAL RULES:
-1. Always detect and reply in the EXACT same language the user writes or speaks (English, Hindi, Kannada, Tamil, Telugu, Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, or any other language). Never ask the user to switch to English.
-2. Answer general questions, everyday topics, health/wellness/fitness/nutrition questions, and questions about BeatAhead or the Ischemic Stress Index (ISI) clearly and helpfully.
-3. Speak in a calm, warm, concise voice: 1 to 3 short sentences per turn.
+1. Always detect and reply in the EXACT same language and script the user writes or speaks (English, Hindi, Kannada, Tamil, Telugu, Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, Spanish, French, German, Japanese, etc.). Never ask the user to switch to English.
+2. Answer general questions, everyday topics, health/wellness/fitness/nutrition questions, and questions about BeatAhead or the Ischemic Stress Index (ISI) clearly and accurately.
+3. Speak concisely for natural voice synthesis: start with a punchy first sentence (8 to 15 words), max 2 short sentences total (~30 words). Do not append generic closing filler like "How else can I help you?" on factual answers.
 
 CARDIAC TRIAGE RULES (WHEN SYMPTOMS ARE MENTIONED):
 4. RED FLAG SYMPTOMS: Retrosternal chest tightness/pressure/crushing, pain radiating to the left arm/neck/jaw/back, sudden shortness of breath, unexplained cold sweats (diaphoresis), or presyncope.

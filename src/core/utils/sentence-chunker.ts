@@ -18,8 +18,9 @@ export function cleanTextForTTS(text: string): string {
 
 export class SentenceChunker {
   private buffer = '';
-  // Match complete sentences ending with ., !, ?, ।, or ॥ followed by whitespace or end
-  private static readonly BOUNDARY_REGEX = /([^.!?।॥]+(?:[.!?।॥]+(?:\s|$)|\n+))/g;
+  // Match English (., !, ?), Indic (।, ॥), and CJK (。, ！, ？) sentence delimiters
+  private static readonly BOUNDARY_REGEX =
+    /([^.!?।॥。！？]+(?:[.!?।॥]+(?:\s|$)|[。！？]+|\n+))/g;
 
   public push(token: string): string[] {
     if (!token) return [];

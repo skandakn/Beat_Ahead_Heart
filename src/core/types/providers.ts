@@ -66,6 +66,7 @@ export interface LLMGenerateOptions {
 
 export interface LLMResponse {
   text: string;
+  modelUsed?: string;
   toolCalls?: Array<{
     id: string;
     name: string;

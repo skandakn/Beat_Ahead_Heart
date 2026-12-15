@@ -84,14 +84,36 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
       requestBody.speech_sample_rate = options.format.sampleRate;
     }
 
-    const response = await fetch(this.baseUrl, {
-      method: 'POST',
-      headers: {
-        'api-subscription-key': this.apiKey,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(requestBody),
-    });
+    let response: Response | null = null;
+    let lastError: unknown = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        response = await fetch(this.baseUrl, {
+          method: 'POST',
+          headers: {
+            'api-subscription-key': this.apiKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(requestBody),
+          signal: AbortSignal.timeout(4500),
+        });
+        if (response.status >= 500 && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+        break;
+      } catch (err) {
+        lastError = err;
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 120));
+          continue;
+        }
+      }
+    }
+
+    if (!response) {
+      throw lastError instanceof Error ? lastError : new Error('Sarvam TTS network failure');
+    }
 
     if (!response.ok) {
       const errorText = await response.text();

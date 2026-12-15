@@ -45,12 +45,19 @@ export function extractCardiacFindings(
   if (
     /\b(heart pain|chest pain|chest pressure|chest discomfort|chest tightness|crushing pain|heavy chest|angina|anginal|heart ache|pain in (?:my )?heart|hurts in (?:my )?chest|tightness in (?:my )?chest)\b/i.test(
       lower
+    ) ||
+    /(सीने\s*(?:में)?\s*(?:तेज़|बहुत)?\s*(?:दर्द|भारीपन|दबाव)|छाती\s*(?:में)?\s*दर्द|ಎದೆ\s*(?:ನೋವು|ಯಲ್ಲಿ\s*ಭಾರ|ನೋಯುತ್ತಿದೆ)|ಎದೆನೋವು|ನೆஞ்சு\s*வலி|மார்பு\s*வலி|ఛాతీ\s*నొప్పి|గుండె\s*నొప్పి|dolor\s+de\s+pecho|douleur\s+(?:à\s+la\s+|dans\s+la\s+)?poitrine)/iu.test(
+      clean
     )
   ) {
     symptom = 'chest_pressure_or_pain';
-    const match = lower.match(
-      /\b(heart pain|chest pain|chest pressure|chest discomfort|chest tightness|crushing pain|heavy chest|angina|heart ache|pain in (?:my )?heart|hurts in (?:my )?chest)\b/i
-    );
+    const match =
+      lower.match(
+        /\b(heart pain|chest pain|chest pressure|chest discomfort|chest tightness|crushing pain|heavy chest|angina|heart ache|pain in (?:my )?heart|hurts in (?:my )?chest)\b/i
+      ) ||
+      clean.match(
+        /(सीने\s*(?:में)?\s*(?:तेज़|बहुत)?\s*(?:दर्द|भारीपन|दबाव)|ಎದೆ\s*(?:ನೋವು|ಯಲ್ಲಿ\s*ಭಾರ)|ಎದೆನೋವು|ನೆஞ்சு\s*வலி|மார்பு\s*வலி|ఛాతీ\s*నొప్పి|dolor\s+de\s+pecho|douleur\s+(?:à\s+la\s+|dans\s+la\s+)?poitrine)/iu
+      );
     symptomQuote = match ? match[0] : 'chest pain';
   } else if (
     /\b(radiat(?:ing|es)|left arm|jaw pain|neck pain|shoulder pain|radiating to (?:left )?arm)\b/i.test(
@@ -65,35 +72,43 @@ export function extractCardiacFindings(
   } else if (
     /\b(shortness of breath|short of breath|breathless(?:ness)?|can'?t breathe|hard to breathe|difficult to breathe|gasping|winded)\b/i.test(
       lower
+    ) ||
+    /(सांस\s*(?:लेने|फूलने|घुट)|दम\s*घुट|ಉಸಿರಾಟ(?:ದ\s*ತೊಂದರೆ)?|மூச்சு(?:த்)?\s*திணறல்|శ్వాస\s*తీసుకోవడం)/iu.test(
+      clean
     )
   ) {
     symptom = 'shortness_of_breath';
-    const match = lower.match(
-      /\b(shortness of breath|short of breath|breathless(?:ness)?|can'?t breathe|hard to breathe)\b/i
-    );
+    const match =
+      lower.match(
+        /\b(shortness of breath|short of breath|breathless(?:ness)?|can'?t breathe|hard to breathe)\b/i
+      ) ||
+      clean.match(/(सांस\s*(?:लेने|फूलने)|ಉಸಿರಾಟ|மூச்சு(?:த்)?\s*திணறல்|శ్వాస)/iu);
     symptomQuote = match ? match[0] : 'shortness of breath';
   } else if (
-    /\b(cold sweat|sweating|diaphoresis|clammy|drenched in sweat|profuse sweat)\b/i.test(lower)
+    /\b(cold sweat|sweating|diaphoresis|clammy|drenched in sweat|profuse sweat)\b/i.test(lower) ||
+    /(पसीना|बेंवरु|ಬೆವರು|வியர்வை)/iu.test(clean)
   ) {
     symptom = 'cold_sweat_diaphoresis';
-    const match = lower.match(
-      /\b(cold sweat|sweating|diaphoresis|clammy|drenched in sweat)\b/i
-    );
+    const match =
+      lower.match(/\b(cold sweat|sweating|diaphoresis|clammy|drenched in sweat)\b/i) ||
+      clean.match(/(पसीना|ಬೆವರು|வியர்வை)/iu);
     symptomQuote = match ? match[0] : 'cold sweat';
   } else if (
     /\b(dizzy|dizziness|lightheaded(?:ness)?|faint(?:ing)?|passed out|black(?:ing)? out|presyncope)\b/i.test(
       lower
-    )
+    ) ||
+    /(चक्कर|ತಲೆ\s*ತಿರುಗ|தலை\s*சுற்றಲ್|தலை\s*சுற்றல்)/iu.test(clean)
   ) {
     symptom = 'dizziness_or_presyncope';
-    const match = lower.match(
-      /\b(dizzy|dizziness|lightheaded(?:ness)?|faint(?:ing)?|passed out)\b/i
-    );
+    const match =
+      lower.match(/\b(dizzy|dizziness|lightheaded(?:ness)?|faint(?:ing)?|passed out)\b/i) ||
+      clean.match(/(चक्कर|ತಲೆ\s*ತಿರುಗ)/iu);
     symptomQuote = match ? match[0] : 'dizziness';
   } else if (
     /\b(palpitation(?:s)?|racing heart|fluttering|irregular heart(?:beat)?|rapid pulse)\b/i.test(
       lower
-    )
+    ) ||
+    /(धड़कन|ಹೃದಯ\s*ಬಡಿತ|గుండె\s*వేగంగా)/iu.test(clean)
   ) {
     symptom = 'palpitations_or_flutter';
     const match = lower.match(

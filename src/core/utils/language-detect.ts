@@ -48,8 +48,40 @@ const SCRIPT_RANGES: Array<{ code: string; regex: RegExp }> = [
   { code: 'kn-IN', regex: /[\u0C80-\u0CFF]/g },
   { code: 'ml-IN', regex: /[\u0D00-\u0D7F]/g },
   { code: 'ar-SA', regex: /[\u0600-\u06FF]/g },
-  { code: 'ja-JP', regex: /[\u3040-\u30FF]/g },
+  { code: 'ja-JP', regex: /[\u3040-\u30FF\u31F0-\u31FF]/g },
 ];
+
+const MARATHI_MARKERS =
+  /[\u0933\u0945\u0949\u0972]|(?:^|\s)(?:आहे|आहेत|नाही|तुम्ही|तुम्हाला|माझे|माझ्या|किती|कसे|काय|असते|सांगा|तुमच्या|याबद्दल)(?=\s|[.,?!।]|$)/u;
+
+function detectEuropeanLatinLanguage(text: string): string | undefined {
+  const lower = text.toLowerCase();
+  if (/[¿¡ñ]/i.test(text)) return 'es-ES';
+  if (
+    /[çœàâêîôû]/i.test(text) ||
+    /(?:^|\s)(?:qu'|d'une|l'|c'est|quels|quelles|symptômes|cardiaque|santé|avec|vous|pour|dans|sont|une|les|des|est-ce|cœur)(?=\s|[.,?!']|$)/i.test(
+      lower
+    )
+  ) {
+    return 'fr-FR';
+  }
+  if (
+    /[ßäöü]/i.test(text) ||
+    /(?:^|\s)(?:warum|für|muskeln|herzrhythmus|und|mit|einem|einen|sind|auch|sollten|können)(?=\s|[.,?!]|$)/i.test(
+      lower
+    )
+  ) {
+    return 'de-DE';
+  }
+  if (
+    /(?:^|\s)(?:cuántos|cuándo|cómo|para|salud|corazón|ejercicio|minutos|síntomas|dolor|las|los|del|semanales?|puedes)(?=\s|[.,?!]|$)/i.test(
+      lower
+    )
+  ) {
+    return 'es-ES';
+  }
+  return undefined;
+}
 
 export function detectLanguageCodeFromText(text: string): string | undefined {
   if (!text || text.trim().length === 0) return undefined;
@@ -66,7 +98,15 @@ export function detectLanguageCodeFromText(text: string): string | undefined {
     }
   }
 
-  return bestCode;
+  if (bestCode === 'hi-IN' && MARATHI_MARKERS.test(text)) {
+    return 'mr-IN';
+  }
+
+  if (bestCode) {
+    return bestCode;
+  }
+
+  return detectEuropeanLatinLanguage(text);
 }
 
 export function resolveOutputLanguageCode(responseText: string, preferredOrInputLang?: string): string {

@@ -143,19 +143,27 @@ ${this.businessContext || 'No additional domain context provided.'}
 SPOKEN VOICE CONVERSATION RULES:
 1. You are a general-purpose multilingual AI assistant and BeatAhead 24/7 cardiac support companion.
 2. ${languageRule}
-3. Keep responses concise, accurate, and conversational (1 to 2 clear sentences, ~35 words max, so voice synthesis is fast).
-4. Answer general questions, everyday knowledge, science/daily life, wellness/fitness/nutrition, and BeatAhead / Ischemic Stress Index (ISI) questions directly without calling tools.
-5. Only invoke cardiac emergency tools if the user describes actual cardiac symptoms or asks to dispatch/schedule/fetch ISI data.
+3. Keep responses concise, accurate, and natural for speech: start with a crisp first sentence under 15 words, max 2 short sentences total (~30 words). Do not append generic closing filler like "How else can I help you?" on factual Q&A.
+4. Answer general questions, everyday knowledge, science/daily life, wellness/fitness/nutrition, and BeatAhead / live telemetry questions directly using LIVE PATIENT TELEMETRY when provided.
+5. Only invoke cardiac emergency tools if the user asks to dispatch an ambulance, book/schedule a cardiologist, initiate a phone call, or needs triage escalation.
 6. Do NOT output markdown, bullet points, asterisks, or formatting symbols since your text is read aloud by TTS.
 `.trim();
   }
 
-  private shouldAttachTools(callerText: string): boolean {
+  private requiresInteractiveTool(callerText: string, hasLiveTelemetry: boolean): boolean {
     if (this.toolRegistry.getAllTools().length === 0) return false;
-    if (Object.keys(extractCardiacFindings(callerText)).length > 0) return true;
-    return /(chest|pain|heart attack|crushing|breath|sweat|ambulance|ems|dispatch|cardiologist|appointment|telehealth|isi|baseline|दर्द|सीने|सांस|एम्बुलेंस|ಎದೆ|ಉಸಿರಾಟ|ఆసుపత్రి|గుండె|ನೆஞ்சு|மார்பு)/i.test(
-      callerText
-    );
+    // Dispatching EMS, booking telehealth consults, placing outbound calls, or querying baseline without live context uses function calling
+    if (
+      /(ambulance|ems|dispatch|call\s*911|call\s*108|appointment|schedule|book\b|cardiologist|telehealth|call\s+doctor|ambulance\b|एम्बुलेंस|डॉक्टर|ಆಂಬ್ಯುಲೆನ್ಸ್|ವೈದ್ಯ|அவசர|ఆసుపత్రి)/i.test(
+        callerText
+      )
+    ) {
+      return true;
+    }
+    if (!hasLiveTelemetry && /\b(fetch|retrieve|check|sync|get)\b.*\b(isi|baseline)\b/i.test(callerText)) {
+      return true;
+    }
+    return false;
   }
 
   /**
@@ -202,8 +210,9 @@ SPOKEN VOICE CONVERSATION RULES:
       this.messages = this.messages.slice(-this.maxHistoryTurns * 2);
     }
 
-    const fullSystemInstruction = this.buildSystemInstruction(clinicalContext);
-    const useTools = this.shouldAttachTools(callerText);
+    const hasLiveTelemetry = Boolean(clinicalContext && typeof clinicalContext.isiScore === 'number');
+    let fullSystemInstruction = this.buildSystemInstruction(clinicalContext);
+    const useTools = this.requiresInteractiveTool(callerText, hasLiveTelemetry);
     const tools = useTools ? this.toolRegistry.getAllTools() : [];
 
     try {
@@ -211,7 +220,47 @@ SPOKEN VOICE CONVERSATION RULES:
       let llmTtftMs: number | undefined;
       let modelUsed: string | undefined;
 
-      // Fast path: no tools needed -> stream directly on first pass for minimum TTFT
+      // Instant deterministic triage pre-check on acute cardiac symptoms (<1ms, avoids double-LLM delay)
+      if (tools.length === 0) {
+        const findings = extractCardiacFindings(callerText);
+        const sym = findings.primary_symptom?.value;
+        const urg = findings.urgency_level?.value;
+        if (
+          (urg === 'CRITICAL_EMERGENCY' || urg === 'HIGH_RISK_URGENT') &&
+          sym &&
+          sym !== 'elevated_isi_warning' &&
+          this.toolRegistry.getTool('assess_cardiac_urgency')
+        ) {
+          const preResult = await this.toolRegistry.executeTool(
+            {
+              id: `tool_${Date.now()}_urgency`,
+              name: 'assess_cardiac_urgency',
+              arguments: {
+                chest_pressure: sym === 'chest_pressure_or_pain' || sym === 'radiating_left_arm_jaw',
+                radiating_pain: sym === 'radiating_left_arm_jaw',
+                diaphoresis: sym === 'cold_sweat_diaphoresis',
+                pain_scale: typeof findings.pain_severity_scale?.value === 'number'
+                  ? findings.pain_severity_scale.value
+                  : urg === 'CRITICAL_EMERGENCY'
+                  ? 8
+                  : 5,
+                isi_score: clinicalContext?.isiScore,
+              },
+            },
+            {
+              callId: session.callId,
+              callerId: session.callerId,
+              session,
+              clinicalContext,
+              timestamp: Date.now(),
+            }
+          );
+          toolExecutions.push(preResult);
+          fullSystemInstruction += `\n\nPRE-EVALUATED CARDIAC TRIAGE RESULT: ${JSON.stringify(preResult.result)}`;
+        }
+      }
+
+      // Fast path: stream directly in one pass for minimal TTFT & TTFA
       if (tools.length === 0 && typeof this.llmProvider.generateResponseStream === 'function') {
         const streamed = await this.llmProvider.generateResponseStream(
           {
@@ -234,13 +283,14 @@ SPOKEN VOICE CONVERSATION RULES:
         };
       }
 
-      // Clinical / tool path: resolve any function calls first, then stream final reply
+      // Interactive tool path (dispatch, booking, telephony): resolve tool calls then stream reply
       let llmResponse = await this.llmProvider.generateResponse({
         messages: this.messages,
         systemInstruction: fullSystemInstruction,
         tools: tools.length > 0 ? tools : undefined,
         temperature: 0.5,
       });
+      modelUsed = llmResponse.modelUsed;
 
       let toolIterations = 0;
       while (llmResponse.toolCalls && llmResponse.toolCalls.length > 0 && toolIterations < 2) {
@@ -253,6 +303,7 @@ SPOKEN VOICE CONVERSATION RULES:
             callId: session.callId,
             callerId: session.callerId,
             session,
+            clinicalContext,
             timestamp: Date.now(),
           });
           toolExecutions.push(toolResult);

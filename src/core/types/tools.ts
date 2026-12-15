@@ -1,9 +1,11 @@
 import { CallSession } from './session';
+import type { ClinicalTelemetryContext } from './providers';
 
 export interface ToolExecutionContext {
   callId: string;
   callerId: string;
   session?: CallSession;
+  clinicalContext?: ClinicalTelemetryContext;
   timestamp: number;
 }
 

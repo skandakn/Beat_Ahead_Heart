@@ -73,7 +73,7 @@ export class GeminiProvider implements LLMProvider {
             (p: any) => (typeof p.text === 'string' && p.text.trim().length > 0) || Boolean(p.functionCall)
           );
           if (hasUsefulOutput) {
-            return parsed;
+            return { ...parsed, _modelUsed: model };
           }
           lastError = new Error(`Model ${model} returned empty candidate parts`);
           continue;
@@ -151,6 +151,7 @@ export class GeminiProvider implements LLMProvider {
             if (reply) {
               return {
                 candidates: [{ content: { parts: [{ text: reply }] } }],
+                _modelUsed: sarvamModel,
               };
             }
           }
@@ -186,7 +187,7 @@ export class GeminiProvider implements LLMProvider {
       contents,
       generationConfig: {
         temperature: options.temperature !== undefined ? options.temperature : 0.6,
-        maxOutputTokens: options.maxTokens || 512,
+        maxOutputTokens: options.maxTokens || 320,
       },
     };
 
@@ -246,12 +247,14 @@ export class GeminiProvider implements LLMProvider {
             }
           : requestBody;
 
+      const controller = new AbortController();
+      const timeoutHandle = setTimeout(() => controller.abort(), 8500);
       try {
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(modelBody),
-          signal: AbortSignal.timeout(7000),
+          signal: controller.signal,
         });
 
         if (!response.ok || !response.body) {
@@ -305,7 +308,10 @@ export class GeminiProvider implements LLMProvider {
             modelUsed: model,
           };
         }
-      } catch {}
+      } catch {
+      } finally {
+        clearTimeout(timeoutHandle);
+      }
     }
 
     // Fallback to Sarvam streaming chat completions
@@ -321,6 +327,8 @@ export class GeminiProvider implements LLMProvider {
         const txt = (c.parts || []).map((p: any) => p.text || '').join(' ').trim();
         if (txt) sarvamMessages.push({ role: c.role === 'model' ? 'assistant' : 'user', content: txt });
       }
+      const sarvamCtrl = new AbortController();
+      const sarvamTimer = setTimeout(() => sarvamCtrl.abort(), 6500);
       try {
         const sarvamRes = await fetch('https://api.sarvam.ai/v1/chat/completions', {
           method: 'POST',
@@ -331,11 +339,11 @@ export class GeminiProvider implements LLMProvider {
           body: JSON.stringify({
             model: 'sarvam-105b-conversations',
             messages: sarvamMessages,
-            max_tokens: 450,
+            max_tokens: 360,
             temperature: 0.5,
             stream: true,
           }),
-          signal: AbortSignal.timeout(6000),
+          signal: sarvamCtrl.signal,
         });
         if (sarvamRes.ok && sarvamRes.body) {
           const reader = sarvamRes.body.getReader();
@@ -368,7 +376,10 @@ export class GeminiProvider implements LLMProvider {
             return { text: fullText.trim(), ttftMs, modelUsed: 'sarvam-105b-conversations' };
           }
         }
-      } catch {}
+      } catch {
+      } finally {
+        clearTimeout(sarvamTimer);
+      }
     }
 
     const fb = generateEmergencyCardiacFallback(userText, options);
@@ -419,6 +430,7 @@ export class GeminiProvider implements LLMProvider {
 
     return {
       text: textResponse.trim(),
+      modelUsed: data?._modelUsed,
       toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
       tokenUsage: data.usageMetadata
         ? {
