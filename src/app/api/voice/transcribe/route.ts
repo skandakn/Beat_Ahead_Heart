@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { GroqWhisperProvider } from '@/core/providers/stt/groq-whisper-provider';
 import { SarvamSTTProvider } from '@/core/providers/stt/sarvam-stt-provider';
+import { isSarvamSupportedLanguage } from '@/core/utils/language-detect';
 
 function inferAudioEncoding(file: Blob): 'wav' | 'mp3' | 'mp4' | 'ogg' | 'webm' {
   const mime = (file.type || '').toLowerCase();
@@ -36,16 +37,30 @@ export async function POST(request: Request) {
     }
 
     const encoding = inferAudioEncoding(file);
+    const normalizedHint = languageCode?.toLowerCase().startsWith('en-') ? 'en-IN' : languageCode;
+    const isExplicitNonSarvam =
+      Boolean(normalizedHint) &&
+      normalizedHint !== 'auto' &&
+      normalizedHint !== 'unknown' &&
+      !isSarvamSupportedLanguage(normalizedHint);
+
     const stt = process.env.SARVAM_API_KEY ? new SarvamSTTProvider() : null;
 
     let result;
     let providerName = stt ? stt.name : 'GroqWhisper';
-    if (stt) {
+    if (isExplicitNonSarvam && process.env.GROQ_API_KEY) {
+      providerName = 'GroqWhisper';
+      result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
+        encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
+        sampleRate: 16000,
+        languageCode: normalizedHint,
+      });
+    } else if (stt) {
       try {
         result = await stt.transcribeAudioChunk(buffer, {
           encoding,
           sampleRate: 16000,
-          languageCode,
+          languageCode: normalizedHint,
         });
       } catch (sarvamErr: any) {
         if (process.env.GROQ_API_KEY) {
@@ -54,6 +69,7 @@ export async function POST(request: Request) {
           result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
             encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
             sampleRate: 16000,
+            languageCode: normalizedHint,
           });
         } else {
           throw sarvamErr;
@@ -63,6 +79,7 @@ export async function POST(request: Request) {
       result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
         encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
         sampleRate: 16000,
+        languageCode: normalizedHint,
       });
     }
 

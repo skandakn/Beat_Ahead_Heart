@@ -46,17 +46,17 @@ export function extractCardiacFindings(
     /\b(heart pain|chest pain|chest pressure|chest discomfort|chest tightness|crushing pain|heavy chest|angina|anginal|heart ache|pain in (?:my )?heart|hurts in (?:my )?chest|tightness in (?:my )?chest)\b/i.test(
       lower
     ) ||
-    /(सीने\s*(?:में)?\s*(?:तेज़|बहुत)?\s*(?:दर्द|भारीपन|दबाव)|छाती\s*(?:में)?\s*दर्द|ಎದೆ\s*(?:ನೋವು|ಯಲ್ಲಿ\s*ಭಾರ|ನೋಯುತ್ತಿದೆ)|ಎದೆನೋವು|ನೆஞ்சு\s*வலி|மார்பு\s*வலி|ఛాతీ\s*నొప్పి|గుండె\s*నొప్పి|dolor\s+de\s+pecho|douleur\s+(?:à\s+la\s+|dans\s+la\s+)?poitrine)/iu.test(
+    /((?:सीने|छाती).{0,25}(?:दर्द|भारीपन|दबाव)|(?:ಎದೆ|ಎದೆಯಲ್ಲಿ).{0,20}(?:ನೋವು|ನೋಯುತ್ತಿದೆ|ಭಾರ)|ಎದೆನೋವು|(?:நெஞ்சு|மார்பு).{0,15}(?:வலி|பாரம்)|(?:ఛాతీ|గుండె).{0,15}(?:నొప్పి|భారం)|dolor.{0,15}pecho|douleur.{0,20}poitrine)/iu.test(
       clean
     )
   ) {
     symptom = 'chest_pressure_or_pain';
     const match =
       lower.match(
-        /\b(heart pain|chest pain|chest pressure|chest discomfort|chest tightness|crushing pain|heavy chest|angina|heart ache|pain in (?:my )?heart|hurts in (?:my )?chest)\b/i
+        /\b(heart pain|chest pain|chest pressure|chest discomfort|chest tightness|crushing pain|heavy chest|angina|anginal|heart ache|pain in (?:my )?heart|hurts in (?:my )?chest)\b/i
       ) ||
       clean.match(
-        /(सीने\s*(?:में)?\s*(?:तेज़|बहुत)?\s*(?:दर्द|भारीपन|दबाव)|ಎದೆ\s*(?:ನೋವು|ಯಲ್ಲಿ\s*ಭಾರ)|ಎದೆನೋವು|ನೆஞ்சு\s*வலி|மார்பு\s*வலி|ఛాతీ\s*నొప్పి|dolor\s+de\s+pecho|douleur\s+(?:à\s+la\s+|dans\s+la\s+)?poitrine)/iu
+        /((?:सीने|छाती).{0,25}(?:दर्द|भारीपन|दबाव)|(?:ಎದೆ|ಎದೆಯಲ್ಲಿ).{0,20}(?:ನೋವು|ನೋಯುತ್ತಿದೆ|ಭಾರ)|ಎದೆನೋವು|(?:நெஞ்சு|மார்பு).{0,15}(?:வலி|பாரம்)|(?:ఛాతీ|గుండె).{0,15}(?:నొప్పి|భారం)|dolor.{0,15}pecho|douleur.{0,20}poitrine)/iu
       );
     symptomQuote = match ? match[0] : 'chest pain';
   } else if (

@@ -24,6 +24,13 @@ export async function POST(request: Request) {
       languageCode: typeof languageCode === 'string' ? languageCode : undefined,
     });
 
+    if (audioBuffer.length === 0) {
+      return new Response(null, {
+        status: 204,
+        headers: { 'Cache-Control': 'no-cache' },
+      });
+    }
+
     return new Response(new Uint8Array(audioBuffer), {
       status: 200,
       headers: {

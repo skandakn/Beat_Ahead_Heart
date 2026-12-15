@@ -20,7 +20,7 @@ export class GroqWhisperProvider implements SpeechToTextProvider {
 
   public async transcribeAudioChunk(
     audioBuffer: Buffer,
-    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number }
+    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number; languageCode?: string }
   ): Promise<STTTranscriptionResult> {
     if (!this.apiKey) {
       throw new Error('Groq API Key is not configured. Set GROQ_API_KEY in environment variables.');
@@ -58,6 +58,19 @@ export class GroqWhisperProvider implements SpeechToTextProvider {
         `--${boundary}\r\nContent-Disposition: form-data; name="response_format"\r\n\r\njson\r\n`
       )
     );
+
+    // Optional ISO-639-1 language hint for Whisper (e.g. 'es', 'fr', 'de')
+    const isoLang =
+      format.languageCode && format.languageCode !== 'auto' && format.languageCode !== 'unknown'
+        ? format.languageCode.split('-')[0].toLowerCase()
+        : undefined;
+    if (isoLang && /^[a-z]{2,3}$/.test(isoLang)) {
+      formParts.push(
+        Buffer.from(
+          `--${boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\n${isoLang}\r\n`
+        )
+      );
+    }
 
     // 3. Audio file field
     formParts.push(

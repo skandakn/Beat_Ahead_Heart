@@ -1,4 +1,5 @@
 import { SpeechToTextProvider, STTTranscriptionResult } from '../../types/providers';
+import { isSarvamSupportedLanguage } from '../../utils/language-detect';
 
 export interface SarvamSTTConfig {
   apiKey?: string;
@@ -57,10 +58,13 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
     };
     const mimeType = mimeMap[ext] || 'audio/wav';
 
-    const requestedLang =
+    const rawLang =
       format.languageCode && format.languageCode !== 'auto' && format.languageCode !== 'unknown'
         ? format.languageCode
-        : this.languageCode;
+        : undefined;
+    const normalizedLang = rawLang?.toLowerCase().startsWith('en-') ? 'en-IN' : rawLang;
+    const requestedLang =
+      normalizedLang && isSarvamSupportedLanguage(normalizedLang) ? normalizedLang : this.languageCode;
 
     const buildFormData = () => {
       const formData = new FormData();

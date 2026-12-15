@@ -63,7 +63,7 @@ export class GeminiProvider implements LLMProvider {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(modelBody),
-          signal: AbortSignal.timeout(4500),
+          signal: AbortSignal.timeout(3500),
         });
 
         if (response.ok) {
@@ -248,6 +248,7 @@ export class GeminiProvider implements LLMProvider {
           : requestBody;
 
       const controller = new AbortController();
+      const firstTokenTimer = setTimeout(() => controller.abort(), 3200);
       const timeoutHandle = setTimeout(() => controller.abort(), 8500);
       try {
         const response = await fetch(endpoint, {
@@ -284,11 +285,15 @@ export class GeminiProvider implements LLMProvider {
               const parts = evt.candidates?.[0]?.content?.parts || [];
               for (const part of parts) {
                 if (typeof part.text === 'string' && part.text.length > 0) {
-                  if (ttftMs === undefined) ttftMs = Date.now() - t0;
+                  if (ttftMs === undefined) {
+                    ttftMs = Date.now() - t0;
+                    clearTimeout(firstTokenTimer);
+                  }
                   fullText += part.text;
                   onToken(part.text);
                 }
                 if (part.functionCall) {
+                  clearTimeout(firstTokenTimer);
                   toolCalls.push({
                     id: `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
                     name: part.functionCall.name,
@@ -310,6 +315,7 @@ export class GeminiProvider implements LLMProvider {
         }
       } catch {
       } finally {
+        clearTimeout(firstTokenTimer);
         clearTimeout(timeoutHandle);
       }
     }

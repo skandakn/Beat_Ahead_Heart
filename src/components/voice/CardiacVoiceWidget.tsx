@@ -484,7 +484,8 @@ export function CardiacVoiceWidget() {
   );
 
   // Start call session
-  const startCall = useCallback(async () => {
+  const startCall = useCallback(async (opts?: { startMic?: boolean }) => {
+    const shouldStartMic = opts?.startMic !== false;
     try {
       unlockAudioContext();
       stopCurrentAudio();
@@ -493,7 +494,7 @@ export function CardiacVoiceWidget() {
       setCallId(newCallId);
       setIsConnected(true);
       isConnectedRef.current = true;
-      setStatusMessage('Triage Line Connected • Listening');
+      setStatusMessage(shouldStartMic ? 'Triage Line Connected • Listening' : 'Triage Line Connected • Ready');
 
       setTranscripts((prev) => {
         if (prev.length > 0) return prev;
@@ -510,7 +511,9 @@ export function CardiacVoiceWidget() {
       // Start microphone capture immediately inside the user gesture instead of blocking on SpeechSynthesis
       const recorder = ensureSpeechRecorder(newCallId);
       recorder.setLanguageCode(languageCodeRef.current);
-      void recorder.start();
+      if (shouldStartMic) {
+        void recorder.start();
+      }
 
       fetch('/api/voice/chat', {
         method: 'POST',
@@ -527,30 +530,27 @@ export function CardiacVoiceWidget() {
       console.error('Failed to start call:', err);
       setStatusMessage('Connection failed: ' + err.message);
     }
-  }, [ensureSpeechRecorder, playAssistantAudio, stopCurrentAudio]);
+  }, [ensureSpeechRecorder, stopCurrentAudio]);
 
   // End call session
   const endCall = useCallback(async () => {
+    const activeCallId = callIdRef.current || callId;
     stopCurrentAudio();
     if (speechRecorderRef.current) {
       speechRecorderRef.current.stop();
-    }
-    if (callId) {
-      try {
-        await fetch('/api/voice/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'end', callId }),
-        });
-      } catch (err) {
-        console.error('Error ending call:', err);
-      }
     }
     setIsConnected(false);
     isConnectedRef.current = false;
     setIsListening(false);
     setIsSpeaking(false);
     setStatusMessage('Call finalized • Summary archived');
+    if (activeCallId) {
+      fetch('/api/voice/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'end', callId: activeCallId }),
+      }).catch((err) => console.error('Error ending call:', err));
+    }
   }, [callId, stopCurrentAudio]);
 
   // Manual toggle to start/pause microphone
@@ -559,7 +559,7 @@ export function CardiacVoiceWidget() {
     unlockAudioContext();
 
     if (!isConnectedRef.current) {
-      await startCall();
+      await startCall({ startMic: true });
       return;
     }
 
@@ -584,8 +584,8 @@ export function CardiacVoiceWidget() {
     stopCurrentAudio();
 
     if (!isConnectedRef.current) {
-      startCall().then((newId) => {
-        setTimeout(() => sendPatientUtterance(msg, newId), 300);
+      startCall({ startMic: false }).then((newId) => {
+        if (newId) sendPatientUtterance(msg, newId);
       });
     } else {
       sendPatientUtterance(msg, callIdRef.current);
@@ -800,7 +800,7 @@ export function CardiacVoiceWidget() {
                 </p>
                 <div className="mt-4 flex flex-col gap-2 w-full max-w-[240px]">
                   <button
-                    onClick={startCall}
+                    onClick={() => startCall()}
                     className="flex items-center justify-center gap-2 rounded-xl bg-red-600 hover:bg-red-500 py-2.5 px-4 text-xs font-bold text-white shadow-lg shadow-red-600/30 transition-all hover:scale-102"
                   >
                     <PhoneCall className="h-4 w-4" /> Start Live Voice Call

@@ -194,7 +194,8 @@ export default function HelplinePage() {
   };
 
   // Start voice session
-  const startSession = async () => {
+  const startSession = async (opts?: { startMic?: boolean }) => {
+    const shouldStartMic = opts?.startMic !== false;
     try {
       unlockAudioContext();
       stopCurrentAudio();
@@ -246,7 +247,9 @@ export default function HelplinePage() {
         });
       }
       speechRecorderRef.current.setLanguageCode(languageCodeRef.current);
-      void speechRecorderRef.current.start();
+      if (shouldStartMic) {
+        void speechRecorderRef.current.start();
+      }
 
       fetch('/api/voice/chat', {
         method: 'POST',
@@ -265,22 +268,22 @@ export default function HelplinePage() {
   };
 
   const endSession = async () => {
+    const activeCallId = callIdRef.current || callId;
     stopCurrentAudio();
     if (speechRecorderRef.current) {
       speechRecorderRef.current.stop();
     }
-    if (callId) {
-      try {
-        await fetch('/api/voice/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'end', callId }),
-        });
-      } catch (e) {}
-    }
     setIsConnected(false);
+    isConnectedRef.current = false;
     setIsListening(false);
     setIsSpeaking(false);
+    if (activeCallId) {
+      fetch('/api/voice/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'end', callId: activeCallId }),
+      }).catch(() => {});
+    }
   };
 
   const handleSendUtterance = async (
@@ -537,7 +540,7 @@ export default function HelplinePage() {
                 <div>
                   {!isConnected ? (
                     <button
-                      onClick={startSession}
+                      onClick={() => startSession()}
                       className="flex items-center gap-2 rounded-xl bg-red-600 hover:bg-red-500 px-5 py-2 text-xs font-bold text-white shadow-lg shadow-red-600/30 transition-all hover:scale-102"
                     >
                       <PhoneCall className="h-4 w-4" /> Start Voice Call
@@ -658,8 +661,8 @@ export default function HelplinePage() {
                   setInputMessage('');
                   stopCurrentAudio();
                   if (!isConnectedRef.current) {
-                    startSession().then((newId) => {
-                      setTimeout(() => handleSendUtterance(text, newId), 500);
+                    startSession({ startMic: false }).then((newId) => {
+                      if (newId) handleSendUtterance(text, newId);
                     });
                   } else {
                     handleSendUtterance(text);
