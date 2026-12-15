@@ -181,7 +181,8 @@ export class VoiceAgent {
    */
   public async handleCallerUtterance(
     callId: string,
-    callerText: string
+    callerText: string,
+    languageCode?: string
   ): Promise<CallerTurnOutput> {
     const session = this.sessionManager.getSession(callId);
     if (!session) {
@@ -245,10 +246,12 @@ export class VoiceAgent {
         systemPrompt: this.config.systemPrompt,
         businessContext: this.config.businessContext,
         greeting: this.config.greeting,
-        language: this.config.language || 'en',
+        language: languageCode && languageCode !== 'auto' ? languageCode : this.config.language || 'en',
       });
       conversation.initialize();
       this.activeConversations.set(callId, conversation);
+    } else if (languageCode && languageCode !== 'auto') {
+      conversation.setLanguage(languageCode);
     }
 
     // Process conversational reply promptly without blocking on slow background extraction
@@ -273,6 +276,7 @@ export class VoiceAgent {
         model: this.config.ttsModel,
         format: session.mode === 'phone' ? { container: 'mulaw', sampleRate: 8000 } : { container: 'mp3', sampleRate: 44100 },
         latencyOptimized: true,
+        languageCode: languageCode && languageCode !== 'auto' ? languageCode : undefined,
       });
 
       audioBuffer = await Promise.race([

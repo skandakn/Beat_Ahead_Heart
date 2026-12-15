@@ -31,6 +31,7 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
       model?: string;
       format?: TTSAudioFormat;
       latencyOptimized?: boolean;
+      languageCode?: string;
     }
   ): Promise<Buffer> {
     if (!this.apiKey) {
@@ -45,9 +46,14 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
     const codec =
       container === 'mulaw' ? 'mulaw' : container === 'pcm' ? 'linear16' : container === 'wav' ? 'wav' : 'mp3';
 
+    const targetLanguage =
+      options?.languageCode && options.languageCode !== 'auto' && options.languageCode !== 'unknown'
+        ? options.languageCode
+        : this.languageCode;
+
     const requestBody: Record<string, unknown> = {
       text: text.slice(0, 2500),
-      target_language_code: this.languageCode,
+      target_language_code: targetLanguage,
       speaker: options?.voiceId || this.defaultSpeaker,
       model: options?.model || this.model,
       output_audio_codec: codec,

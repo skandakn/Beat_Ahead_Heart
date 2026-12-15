@@ -6,6 +6,8 @@ export async function POST(request: Request) {
   try {
     const formData = await request.formData();
     const file = formData.get('file') as Blob | null;
+    const rawLang = formData.get('languageCode');
+    const languageCode = typeof rawLang === 'string' && rawLang.trim() ? rawLang.trim() : undefined;
 
     if (!file) {
       return NextResponse.json({ error: 'No audio file provided' }, { status: 400 });
@@ -18,12 +20,14 @@ export async function POST(request: Request) {
     const result = await stt.transcribeAudioChunk(buffer, {
       encoding: 'webm',
       sampleRate: 16000,
+      languageCode,
     });
 
     return NextResponse.json({
       text: result.text,
       isFinal: result.isFinal,
       durationMs: result.durationMs,
+      languageCode: result.detectedLanguage,
       provider: stt.name,
     });
   } catch (error: any) {

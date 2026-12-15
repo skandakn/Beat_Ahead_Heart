@@ -265,7 +265,7 @@ export default function HelplinePage() {
                 </span>
               </div>
               <p className="text-xs md:text-sm text-slate-400">
-                Low-Latency Real-Time Voice Triage • Groq Whisper STT • Gemini LLM • ElevenLabs Voice Synthesis
+                Low-Latency Real-Time Multilingual Assistant • Sarvam AI STT & TTS • Gemini LLM
               </p>
             </div>
           </div>

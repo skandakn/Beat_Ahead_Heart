@@ -37,7 +37,20 @@ interface SymptomState {
 }
 
 const DEFAULT_CARDIAC_GREETING =
-  "Hello, this is the BeatAhead Cardiac Care Helpline. I'm here with you. Are you or someone near you experiencing chest discomfort, breathlessness, or unusual heart symptoms?";
+  "Hello! I'm the BeatAhead 24/7 AI Assistant. Ask me anything or describe any symptoms in any language.";
+
+const VOICE_LANGUAGES = [
+  { code: 'auto', label: 'Auto (All Languages)' },
+  { code: 'en-IN', label: 'English' },
+  { code: 'hi-IN', label: 'हिन्दी (Hindi)' },
+  { code: 'kn-IN', label: 'ಕನ್ನಡ (Kannada)' },
+  { code: 'ta-IN', label: 'தமிழ் (Tamil)' },
+  { code: 'te-IN', label: 'తెలుగు (Telugu)' },
+  { code: 'ml-IN', label: 'മലയാളം (Malayalam)' },
+  { code: 'bn-IN', label: 'বাংলা (Bengali)' },
+  { code: 'mr-IN', label: 'मराठी (Marathi)' },
+  { code: 'gu-IN', label: 'ગુજરાતી (Gujarati)' },
+];
 
 export function CardiacVoiceWidget() {
   const { t } = useI18n();
@@ -58,7 +71,9 @@ export function CardiacVoiceWidget() {
     { speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
   >([]);
   const [extractedData, setExtractedData] = useState<Record<string, SymptomState>>({});
-  const [statusMessage, setStatusMessage] = useState('24/7 AI Cardiac Emergency Triage');
+  const [statusMessage, setStatusMessage] = useState('24/7 Multilingual AI Assistant');
+  const [languageCode, setLanguageCode] = useState<string>('auto');
+  const languageCodeRef = useRef<string>('auto');
   const [urgencyBadge, setUrgencyBadge] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
 
@@ -171,7 +186,7 @@ export function CardiacVoiceWidget() {
 
   // Send turn to Voice Agent backend
   const sendPatientUtterance = useCallback(
-    async (message: string, currentCallId?: string) => {
+    async (message: string, currentCallId?: string, detectedLang?: string) => {
       const activeCallId = currentCallId || callIdRef.current || callId || `cardiac_browser_${Date.now()}`;
       callIdRef.current = activeCallId;
       if (!message || message.trim().length === 0) return;
@@ -217,6 +232,9 @@ export function CardiacVoiceWidget() {
       setStatusMessage('Analyzing cardiac indicators & protocol...');
 
       try {
+        const activeLang =
+          detectedLang || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined);
+
         const res = await fetch('/api/voice/chat', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -224,6 +242,7 @@ export function CardiacVoiceWidget() {
             action: 'utterance',
             callId: activeCallId,
             message: cleanText,
+            languageCode: activeLang,
           }),
         });
 
@@ -300,8 +319,9 @@ export function CardiacVoiceWidget() {
 
       if (!speechRecorderRef.current) {
         speechRecorderRef.current = new SpeechRecorder({
-          onTranscript: (userText) => {
-            sendPatientUtterance(userText, newCallId);
+          languageCode: languageCodeRef.current,
+          onTranscript: (userText, detectedLang) => {
+            sendPatientUtterance(userText, newCallId, detectedLang);
           },
           onListeningChange: (listening) => {
             setIsListening(listening);
@@ -309,7 +329,7 @@ export function CardiacVoiceWidget() {
           onTranscribingChange: (transcribing) => {
             setIsTranscribing(transcribing);
             if (transcribing) {
-              setStatusMessage('Transcribing speech with Groq Whisper...');
+              setStatusMessage('Transcribing speech with Sarvam AI...');
             }
           },
           onError: (err) => {
@@ -484,11 +504,28 @@ export function CardiacVoiceWidget() {
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400">Groq Whisper • Gemini • ElevenLabs</p>
+                  <p className="text-[11px] text-slate-400">Sarvam AI • Gemini • Multilingual</p>
                 </div>
               </div>
 
               <div className="flex items-center gap-1.5">
+                <select
+                  value={languageCode}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setLanguageCode(next);
+                    languageCodeRef.current = next;
+                    speechRecorderRef.current?.setLanguageCode(next);
+                  }}
+                  title="Select language"
+                  className="rounded-lg border border-slate-700 bg-slate-800/90 px-2 py-1 text-[10px] text-slate-200 focus:border-red-500 focus:outline-none"
+                >
+                  {VOICE_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code}>
+                      {lang.label}
+                    </option>
+                  ))}
+                </select>
                 {/* Pause / Resume audio button — only visible while assistant is speaking */}
                 {isSpeaking && (
                   <button
@@ -648,7 +685,7 @@ export function CardiacVoiceWidget() {
                   </span>
                 ) : isTranscribing ? (
                   <span className="flex items-center gap-1.5 text-sky-400 font-semibold animate-pulse">
-                    <Sparkles className="h-3.5 w-3.5 animate-spin" /> Transcribing with Groq Whisper...
+                    <Sparkles className="h-3.5 w-3.5 animate-spin" /> Transcribing with Sarvam AI...
                   </span>
                 ) : isListening ? (
                   <span className="flex items-center gap-1.5 text-amber-400 font-semibold">
@@ -729,10 +766,10 @@ export function CardiacVoiceWidget() {
               onChange={(e) => setTextInput(e.target.value)}
               placeholder={
                 isTranscribing
-                  ? 'Transcribing your speech with Groq Whisper...'
+                  ? 'Transcribing your speech with Sarvam AI...'
                   : isListening
                   ? '🎙️ Listening... speak now or click 🎙️ to send'
-                  : 'Speak into microphone or type symptoms...'
+                  : 'Ask anything or describe symptoms in any language...'
               }
               className="flex-1 rounded-xl border border-slate-800 bg-slate-900 px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:border-red-500 focus:outline-none focus:ring-1 focus:ring-red-500"
             />

@@ -26,7 +26,7 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
 
   public async transcribeAudioChunk(
     audioBuffer: Buffer,
-    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number }
+    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number; languageCode?: string }
   ): Promise<STTTranscriptionResult> {
     if (!this.apiKey) {
       throw new Error('Sarvam API Key is not configured. Set SARVAM_API_KEY in environment variables.');
@@ -46,10 +46,13 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
     const mimeType =
       format.encoding === 'webm' ? 'audio/webm' : format.encoding === 'mp3' ? 'audio/mpeg' : 'audio/wav';
 
+    const requestedLang =
+      format.languageCode && format.languageCode !== 'auto' ? format.languageCode : this.languageCode;
+
     const formData = new FormData();
     formData.append('file', new Blob([new Uint8Array(payloadBuffer)], { type: mimeType }), `audio_${Date.now()}.${ext}`);
     formData.append('model', this.model);
-    formData.append('language_code', this.languageCode);
+    formData.append('language_code', requestedLang);
     formData.append('mode', this.mode);
 
     const response = await fetch(this.baseUrl, {
@@ -68,12 +71,13 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
       throw new Error(`Sarvam STT API returned ${response.status}: ${errText}`);
     }
 
-    const data = (await response.json()) as { transcript?: string };
+    const data = (await response.json()) as { transcript?: string; language_code?: string };
     return {
       text: (data.transcript || '').trim(),
       isFinal: true,
       confidence: 0.95,
       durationMs: Date.now() - startTime,
+      detectedLanguage: data.language_code,
     };
   }
 

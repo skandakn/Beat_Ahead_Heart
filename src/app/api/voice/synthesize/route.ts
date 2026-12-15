@@ -4,7 +4,7 @@ import { SarvamTTSProvider } from '@/core/providers/tts/sarvam-tts-provider';
 
 export async function POST(request: Request) {
   try {
-    const { text, voiceId } = await request.json();
+    const { text, voiceId, languageCode } = await request.json();
 
     if (!text || typeof text !== 'string') {
       return NextResponse.json({ error: 'Missing text parameter' }, { status: 400 });
@@ -20,7 +20,9 @@ export async function POST(request: Request) {
           model: process.env.ELEVENLABS_MODEL || 'eleven_multilingual_v2',
         });
 
-    const audioBuffer = await tts.synthesizeSpeech(text);
+    const audioBuffer = await tts.synthesizeSpeech(text, {
+      languageCode: typeof languageCode === 'string' ? languageCode : undefined,
+    });
 
     return new Response(new Uint8Array(audioBuffer), {
       status: 200,

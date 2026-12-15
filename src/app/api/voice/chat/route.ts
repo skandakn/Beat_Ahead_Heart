@@ -2,17 +2,21 @@ import { NextResponse } from 'next/server';
 import { getDefaultVoiceAgent } from '@/core/default-agent';
 
 export async function POST(request: Request) {
-  let callId = `browser_${Date.now()}`;
-  let message: string | undefined;
-  let action = 'utterance';
-  let callerId = 'Patient';
+    let callId = `browser_${Date.now()}`;
+    let message: string | undefined;
+    let action = 'utterance';
+    let callerId = 'Patient';
+    let languageCode: string | undefined;
 
-  try {
-    const body = await request.json().catch(() => ({}));
-    if (body.callId) callId = body.callId;
-    if (body.message) message = body.message;
-    if (body.action) action = body.action;
-    if (body.callerId) callerId = body.callerId;
+    try {
+      const body = await request.json().catch(() => ({}));
+      if (body.callId) callId = body.callId;
+      if (body.message) message = body.message;
+      if (body.action) action = body.action;
+      if (body.callerId) callerId = body.callerId;
+      if (typeof body.languageCode === 'string' && body.languageCode.trim()) {
+        languageCode = body.languageCode.trim();
+      }
 
     const voiceAgent = getDefaultVoiceAgent();
 
@@ -60,7 +64,7 @@ export async function POST(request: Request) {
       });
     }
 
-    const utterancePromise = voiceAgent.handleCallerUtterance(callId, message);
+    const utterancePromise = voiceAgent.handleCallerUtterance(callId, message, languageCode);
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('Voice turn timeout safeguard')), 7500)
     );

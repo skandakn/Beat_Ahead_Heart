@@ -34,6 +34,12 @@ export class ConversationManager {
     this.maxHistoryTurns = config.maxHistoryTurns || 10;
   }
 
+  public setLanguage(language: string): void {
+    if (language && language.trim().length > 0) {
+      this.language = language.trim();
+    }
+  }
+
   public getGreeting(): string {
     return this.greeting;
   }
@@ -107,10 +113,10 @@ BUSINESS / DOMAIN CONTEXT:
 ${this.businessContext || 'No additional domain context provided.'}
 
 SPOKEN VOICE CONVERSATION RULES:
-1. You are on a LIVE VOICE CALL speaking directly to the caller.
-2. Respond in spoken ${this.language}.
+1. You are a general-purpose multilingual AI assistant and BeatAhead 24/7 cardiac support companion.
+2. Always detect and reply in the EXACT same language the user speaks or writes (supporting English, Hindi, Kannada, Tamil, Telugu, Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, and any other language). Never ask the user to switch to English. If a language preference (${this.language}) is set and the user input is ambiguous, use ${this.language}.
 3. Keep responses VERY CONCISE: 1 to 3 short sentences.
-4. Speak naturally as a warm, professional customer care agent.
+4. Speak naturally as a warm, helpful assistant. Answer general questions, wellness/ISI queries, and everyday topics directly; if cardiac symptoms or red flags are mentioned, immediately prioritize cardiac triage and first-aid guidance.
 5. Do NOT output markdown, bullet points, asterisks, or formatting symbols since your text is read aloud by TTS.
 6. If executing a tool is helpful to answer the caller's request, call the tool.
 `.trim();

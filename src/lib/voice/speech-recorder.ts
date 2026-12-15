@@ -10,11 +10,12 @@
  */
 
 export interface SpeechRecorderCallbacks {
-  onTranscript: (text: string) => void;
+  onTranscript: (text: string, detectedLanguage?: string) => void;
   onListeningChange?: (isListening: boolean) => void;
   onTranscribingChange?: (isTranscribing: boolean) => void;
   onError?: (error: string) => void;
   onAudioLevel?: (level: number) => void; // 0.0 to 1.0
+  languageCode?: string;
 }
 
 export class SpeechRecorder {
@@ -32,9 +33,17 @@ export class SpeechRecorder {
   private hasSpoken = false;
   private silenceTimer: NodeJS.Timeout | null = null;
   private speechStartTime = 0;
+  private languageCode: string = "auto";
 
   constructor(callbacks: SpeechRecorderCallbacks) {
     this.callbacks = callbacks;
+    if (callbacks.languageCode) {
+      this.languageCode = callbacks.languageCode;
+    }
+  }
+
+  public setLanguageCode(code: string) {
+    this.languageCode = code || "auto";
   }
 
   public async start(): Promise<boolean> {
@@ -42,7 +51,10 @@ export class SpeechRecorder {
     this.isRunning = true;
     this.callbacks.onListeningChange?.(true);
 
-    // Try Web Speech API first (if supported and not in Brave)
+    // For auto-detect or Indic languages, prefer MediaRecorder + Sarvam AI STT
+    const preferServerSTT = this.languageCode === "auto" || (this.languageCode !== "en-US" && this.languageCode !== "en-IN");
+
+    // Try Web Speech API first (if supported, not in Brave, and English selected)
     const isBrave =
       typeof window !== "undefined" &&
       ((navigator as any).brave && typeof (navigator as any).brave.isBrave === "function");
@@ -52,12 +64,12 @@ export class SpeechRecorder {
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
         : null;
 
-    if (SpeechRecognitionClass && !isBrave) {
+    if (SpeechRecognitionClass && !isBrave && !preferServerSTT) {
       try {
         const recognition = new SpeechRecognitionClass();
         recognition.continuous = true;
         recognition.interimResults = false;
-        recognition.lang = "en-US";
+        recognition.lang = this.languageCode || "en-IN";
 
         recognition.onstart = () => {
           this.callbacks.onListeningChange?.(true);
@@ -264,6 +276,9 @@ export class SpeechRecorder {
     try {
       const formData = new FormData();
       formData.append("file", audioBlob, "utterance.webm");
+      if (this.languageCode) {
+        formData.append("languageCode", this.languageCode);
+      }
 
       const res = await fetch("/api/voice/transcribe", {
         method: "POST",
@@ -272,8 +287,8 @@ export class SpeechRecorder {
 
       const data = await res.json();
       if (data.text && data.text.trim().length > 0) {
-        console.log("[SpeechRecorder] Groq Whisper transcribed:", data.text);
-        this.callbacks.onTranscript(data.text.trim());
+        console.log("[SpeechRecorder] Transcribed:", data.text, data.languageCode || "");
+        this.callbacks.onTranscript(data.text.trim(), data.languageCode);
       }
     } catch (err: any) {
       console.warn("[SpeechRecorder] Transcription error:", err);

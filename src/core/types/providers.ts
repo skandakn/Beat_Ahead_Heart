@@ -24,13 +24,14 @@ export interface STTTranscriptionResult {
   isFinal: boolean;
   confidence?: number;
   durationMs?: number;
+  detectedLanguage?: string;
 }
 
 export interface SpeechToTextProvider {
   name: string;
   transcribeAudioChunk(
     audioBuffer: Buffer,
-    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number }
+    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number; languageCode?: string }
   ): Promise<STTTranscriptionResult>;
 }
 
@@ -105,6 +106,7 @@ export interface TextToSpeechProvider {
       model?: string;
       format?: TTSAudioFormat;
       latencyOptimized?: boolean;
+      languageCode?: string;
     }
   ): Promise<Buffer>;
 }
