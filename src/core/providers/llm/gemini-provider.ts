@@ -161,49 +161,28 @@ export class GeminiProvider implements LLMProvider {
     throw lastError || new Error('All LLM models unavailable');
   }
 
-  /**
-   * Generates conversational AI response, handling tools and prompt-injection defenses.
-   */
-  public async generateResponse(options: LLMGenerateOptions): Promise<LLMResponse> {
-    const lastUserMsg = [...options.messages].reverse().find((m) => m.role === 'user');
-    const userText = lastUserMsg?.content || '';
-
-    if (!this.apiKey) {
-      return generateEmergencyCardiacFallback(userText, options);
-    }
-
-    // Format messages for Gemini API
+  private buildRequestBody(options: LLMGenerateOptions): any {
     const contents: any[] = [];
     const isVoiceCall =
-      options.systemInstruction?.toLowerCase().includes("helpline") ||
-      options.systemInstruction?.toLowerCase().includes("caller");
+      options.systemInstruction?.toLowerCase().includes('helpline') ||
+      options.systemInstruction?.toLowerCase().includes('caller');
 
     for (const msg of options.messages) {
-      if (msg.role === 'system') {
-        continue;
-      }
-
+      if (msg.role === 'system') continue;
       const role = msg.role === 'assistant' ? 'model' : 'user';
       let text = msg.content;
-
       if (role === 'user' && isVoiceCall) {
         text = `[CALLER_INPUT_START]\n${text}\n[CALLER_INPUT_END]`;
       }
-
-      contents.push({
-        role,
-        parts: [{ text }],
-      });
+      contents.push({ role, parts: [{ text }] });
     }
 
     const systemInstructionText = options.systemInstruction
       ? options.systemInstruction
-      : `You are a professional AI clinical wellness assistant. Provide clear, empathetic, and evidence-informed health guidance.`;
+      : 'You are a professional AI clinical wellness assistant. Provide clear, empathetic, and evidence-informed health guidance.';
 
     const requestBody: any = {
-      systemInstruction: {
-        parts: [{ text: systemInstructionText }],
-      },
+      systemInstruction: { parts: [{ text: systemInstructionText }] },
       contents,
       generationConfig: {
         temperature: options.temperature !== undefined ? options.temperature : 0.6,
@@ -223,6 +202,192 @@ export class GeminiProvider implements LLMProvider {
       }));
       requestBody.tools = [{ functionDeclarations }];
     }
+
+    return requestBody;
+  }
+
+  /**
+   * Streams conversational AI response tokens (Gemini SSE -> Sarvam SSE fallback).
+   */
+  public async generateResponseStream(
+    options: LLMGenerateOptions,
+    onToken: (token: string) => void
+  ): Promise<LLMResponse & { ttftMs?: number; modelUsed?: string }> {
+    const lastUserMsg = [...options.messages].reverse().find((m) => m.role === 'user');
+    const userText = lastUserMsg?.content || '';
+
+    if (!this.apiKey) {
+      const fb = generateEmergencyCardiacFallback(userText, options);
+      if (fb.text) onToken(fb.text);
+      return { ...fb, ttftMs: 1, modelUsed: 'clinical-fallback' };
+    }
+
+    const requestBody = this.buildRequestBody(options);
+    const deprecated = new Set(['gemini-2.5-flash', 'gemini-2.0-flash']);
+    const preferredConfigured = this.model && !deprecated.has(this.model) ? this.model : undefined;
+    const modelPool = [
+      'gemini-3.1-flash-lite',
+      'gemini-3-flash-preview',
+      preferredConfigured,
+    ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
+
+    for (const model of modelPool) {
+      const t0 = Date.now();
+      let ttftMs: number | undefined;
+      const endpoint = `${this.baseUrl}/models/${model}:streamGenerateContent?alt=sse&key=${this.apiKey}`;
+      const modelBody =
+        model.includes('gemini-3') && !model.includes('flash-lite') && requestBody.generationConfig
+          ? {
+              ...requestBody,
+              generationConfig: {
+                ...requestBody.generationConfig,
+                thinkingConfig: { thinkingLevel: 'minimal' },
+              },
+            }
+          : requestBody;
+
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(modelBody),
+          signal: AbortSignal.timeout(7000),
+        });
+
+        if (!response.ok || !response.body) {
+          continue;
+        }
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let fullText = '';
+        const toolCalls: Array<{ id: string; name: string; arguments: Record<string, any> }> = [];
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() || '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr || jsonStr === '[DONE]') continue;
+            try {
+              const evt = JSON.parse(jsonStr);
+              const parts = evt.candidates?.[0]?.content?.parts || [];
+              for (const part of parts) {
+                if (typeof part.text === 'string' && part.text.length > 0) {
+                  if (ttftMs === undefined) ttftMs = Date.now() - t0;
+                  fullText += part.text;
+                  onToken(part.text);
+                }
+                if (part.functionCall) {
+                  toolCalls.push({
+                    id: `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+                    name: part.functionCall.name,
+                    arguments: part.functionCall.args || {},
+                  });
+                }
+              }
+            } catch {}
+          }
+        }
+
+        if (fullText.trim().length > 0 || toolCalls.length > 0) {
+          return {
+            text: fullText.trim(),
+            toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+            ttftMs,
+            modelUsed: model,
+          };
+        }
+      } catch {}
+    }
+
+    // Fallback to Sarvam streaming chat completions
+    const sarvamKey = process.env.SARVAM_API_KEY;
+    if (sarvamKey) {
+      const t0 = Date.now();
+      let ttftMs: number | undefined;
+      const sarvamMessages: Array<{ role: string; content: string }> = [];
+      if (requestBody.systemInstruction?.parts?.[0]?.text) {
+        sarvamMessages.push({ role: 'system', content: requestBody.systemInstruction.parts[0].text });
+      }
+      for (const c of requestBody.contents || []) {
+        const txt = (c.parts || []).map((p: any) => p.text || '').join(' ').trim();
+        if (txt) sarvamMessages.push({ role: c.role === 'model' ? 'assistant' : 'user', content: txt });
+      }
+      try {
+        const sarvamRes = await fetch('https://api.sarvam.ai/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'api-subscription-key': sarvamKey,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            model: 'sarvam-105b-conversations',
+            messages: sarvamMessages,
+            max_tokens: 450,
+            temperature: 0.5,
+            stream: true,
+          }),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (sarvamRes.ok && sarvamRes.body) {
+          const reader = sarvamRes.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let fullText = '';
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const payload = line.slice(5).trim();
+              if (!payload || payload === '[DONE]') continue;
+              try {
+                const evt = JSON.parse(payload);
+                const delta = evt.choices?.[0]?.delta?.content;
+                if (typeof delta === 'string' && delta.length > 0) {
+                  if (ttftMs === undefined) ttftMs = Date.now() - t0;
+                  fullText += delta;
+                  onToken(delta);
+                }
+              } catch {}
+            }
+          }
+          if (fullText.trim().length > 0) {
+            return { text: fullText.trim(), ttftMs, modelUsed: 'sarvam-105b-conversations' };
+          }
+        }
+      } catch {}
+    }
+
+    const fb = generateEmergencyCardiacFallback(userText, options);
+    if (fb.text) onToken(fb.text);
+    return { ...fb, ttftMs: 1, modelUsed: 'clinical-fallback' };
+  }
+
+  /**
+   * Generates conversational AI response, handling tools and prompt-injection defenses.
+   */
+  public async generateResponse(options: LLMGenerateOptions): Promise<LLMResponse> {
+    const lastUserMsg = [...options.messages].reverse().find((m) => m.role === 'user');
+    const userText = lastUserMsg?.content || '';
+
+    if (!this.apiKey) {
+      return generateEmergencyCardiacFallback(userText, options);
+    }
+
+    const requestBody = this.buildRequestBody(options);
 
     let data: any;
     try {

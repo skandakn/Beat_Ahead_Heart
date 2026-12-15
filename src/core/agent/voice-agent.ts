@@ -12,6 +12,7 @@ import {
   CallStorageProvider,
   NotificationProvider,
   TelegramNotificationPayload,
+  ClinicalTelemetryContext,
 } from '../types/providers';
 
 import { GroqWhisperProvider } from '../providers/stt/groq-whisper-provider';
@@ -31,6 +32,15 @@ import { SummaryGenerator } from '../summary/summary-generator';
 import { ConversationManager } from '../conversation/conversation-manager';
 import { SessionManager } from './session-manager';
 import { detectLanguageCodeFromText, resolveOutputLanguageCode } from '../utils/language-detect';
+import { SentenceChunker } from '../utils/sentence-chunker';
+
+export interface VoiceTurnMetrics {
+  llmTtftMs?: number;
+  llmTotalMs: number;
+  ttsTtfaMs?: number;
+  totalMs: number;
+  modelUsed?: string;
+}
 
 export interface CallerTurnOutput {
   responseText: string;
@@ -39,6 +49,7 @@ export interface CallerTurnOutput {
   liveStructuredData: ExtractedDataState;
   escalation?: EscalationResult;
   toolExecutions: any[];
+  metrics?: VoiceTurnMetrics;
 }
 
 export class VoiceAgent {
@@ -173,20 +184,12 @@ export class VoiceAgent {
     };
   }
 
-  /**
-   * Processes caller's transcribed utterance:
-   * 1. Appends to transcript.
-   * 2. Checks for escalation conditions.
-   * 3. Dispatches utterance to PARALLEL EXTRACTION ENGINE (non-blocking).
-   * 4. Dispatches utterance to CONVERSATION AGENT -> produces spoken reply.
-   * 5. Synthesizes reply audio via TTS.
-   */
-  public async handleCallerUtterance(
+  private async prepareTurnContext(
     callId: string,
     callerText: string,
     languageCode?: string,
     history?: Array<{ role: 'user' | 'assistant'; content: string }>
-  ): Promise<CallerTurnOutput> {
+  ) {
     const session = this.sessionManager.getSession(callId);
     if (!session) {
       throw new Error(`Session ${callId} not found.`);
@@ -194,17 +197,14 @@ export class VoiceAgent {
 
     const trimmedText = callerText.trim();
 
-    // 1. Add caller item to transcript
-    const callerItem: TranscriptItem = {
+    this.sessionManager.addTranscriptItem(callId, {
       id: `item_${Date.now()}_caller`,
       speaker: 'caller',
       text: trimmedText,
       timestamp: Date.now(),
       final: true,
-    };
-    this.sessionManager.addTranscriptItem(callId, callerItem);
+    });
 
-    // 2. Check for human escalation trigger
     let escalationResult: EscalationResult | undefined;
     const matchedRule = this.escalationManager.evaluateUtterance(trimmedText);
     if (matchedRule) {
@@ -216,7 +216,6 @@ export class VoiceAgent {
       });
     }
 
-    // 2. Instant synchronous clinical rule extraction (<1ms)
     const instantFindings = extractCardiacFindings(trimmedText, session.structuredData);
     if (Object.keys(instantFindings).length > 0) {
       this.sessionManager.updateStructuredData(callId, instantFindings as any);
@@ -229,7 +228,6 @@ export class VoiceAgent {
       }
     }
 
-    // 3 & 4. Concurrent execution: Conversation Agent response + Structured Data Extraction pass
     let extractor = this.activeExtractors.get(callId);
     if (!extractor) {
       extractor = new ParallelExtractor(
@@ -267,24 +265,50 @@ export class VoiceAgent {
       conversation.setLanguage('auto');
     }
 
-    // Process conversational reply promptly without blocking on slow background extraction
-    const conversationResult = await conversation.processCallerUtterance(trimmedText, session);
-    const { responseText, toolExecutions } = conversationResult;
+    return { session, trimmedText, escalationResult, instantFindings, extractor, inferredInputLang, conversation };
+  }
 
+  /**
+   * Processes caller's transcribed utterance (non-streaming).
+   */
+  public async handleCallerUtterance(
+    callId: string,
+    callerText: string,
+    languageCode?: string,
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>,
+    clinicalContext?: ClinicalTelemetryContext
+  ): Promise<CallerTurnOutput> {
+    const turnStart = Date.now();
+    const {
+      session,
+      trimmedText,
+      escalationResult,
+      instantFindings,
+      extractor,
+      inferredInputLang,
+      conversation,
+    } = await this.prepareTurnContext(callId, callerText, languageCode, history);
+
+    const conversationResult = await conversation.processCallerUtteranceStream(
+      trimmedText,
+      session,
+      () => {},
+      clinicalContext
+    );
+    const { responseText, toolExecutions, llmTtftMs, llmTotalMs, modelUsed } = conversationResult;
     const resolvedLanguage = resolveOutputLanguageCode(responseText, inferredInputLang);
 
-    // Add assistant item to transcript
-    const assistantItem: TranscriptItem = {
+    this.sessionManager.addTranscriptItem(callId, {
       id: `item_${Date.now()}_assistant`,
       speaker: 'assistant',
       text: responseText,
       timestamp: Date.now(),
       final: true,
-    };
-    this.sessionManager.addTranscriptItem(callId, assistantItem);
+    });
 
-    // 5. Synthesize speech with 7.5s safeguard timeout
     let audioBuffer: Buffer | undefined;
+    let ttsTtfaMs: number | undefined;
+    const ttsStart = Date.now();
     try {
       const ttsPromise = this.ttsProvider.synthesizeSpeech(responseText, {
         voiceId: this.config.voiceId,
@@ -298,6 +322,9 @@ export class VoiceAgent {
         ttsPromise,
         new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 7500)),
       ]);
+      if (audioBuffer && audioBuffer.length > 0) {
+        ttsTtfaMs = Date.now() - ttsStart;
+      }
     } catch (e: any) {
       if (process.env.DEBUG_LOGGING === 'true') {
         console.warn('[VoiceAgent] TTS synthesis error or timeout:', e.message);
@@ -317,6 +344,135 @@ export class VoiceAgent {
       liveStructuredData,
       escalation: escalationResult,
       toolExecutions,
+      metrics: {
+        llmTtftMs,
+        llmTotalMs,
+        ttsTtfaMs,
+        totalMs: Date.now() - turnStart,
+        modelUsed,
+      },
+    };
+  }
+
+  /**
+   * Streaming voice pipeline: streams LLM tokens and synthesizes sentence-by-sentence TTS concurrently.
+   */
+  public async handleCallerUtteranceStream(
+    callId: string,
+    callerText: string,
+    options: {
+      languageCode?: string;
+      history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+      clinicalContext?: ClinicalTelemetryContext;
+      onToken?: (token: string) => void;
+      onSentenceAudio?: (chunk: {
+        index: number;
+        text: string;
+        audioBase64: string;
+        languageCode: string;
+        ttsMs: number;
+      }) => void;
+    }
+  ): Promise<CallerTurnOutput> {
+    const turnStart = Date.now();
+    const {
+      session,
+      trimmedText,
+      escalationResult,
+      instantFindings,
+      extractor,
+      inferredInputLang,
+      conversation,
+    } = await this.prepareTurnContext(callId, callerText, options.languageCode, options.history);
+
+    const chunker = new SentenceChunker();
+    let sentenceIndex = 0;
+    let ttsTtfaMs: number | undefined;
+    let ttsChain: Promise<void> = Promise.resolve();
+
+    const enqueueSentenceTTS = (sentence: string, idx: number) => {
+      const sentenceLang = resolveOutputLanguageCode(sentence, inferredInputLang);
+      const tSynthStart = Date.now();
+      const synthPromise = this.ttsProvider
+        .synthesizeSpeech(sentence, {
+          voiceId: this.config.voiceId,
+          model: this.config.ttsModel,
+          format: { container: 'mp3', sampleRate: 44100 },
+          latencyOptimized: true,
+          languageCode: sentenceLang,
+        })
+        .catch(() => Buffer.alloc(0));
+
+      // Preserve strict playback order while synthesizing concurrently
+      ttsChain = ttsChain.then(async () => {
+        const audioBuf = await Promise.race([
+          synthPromise,
+          new Promise<Buffer>((resolve) => setTimeout(() => resolve(Buffer.alloc(0)), 7000)),
+        ]);
+        const ttsMs = Date.now() - tSynthStart;
+        if (ttsTtfaMs === undefined && audioBuf.length > 0) {
+          ttsTtfaMs = Date.now() - turnStart;
+        }
+        options.onSentenceAudio?.({
+          index: idx,
+          text: sentence,
+          audioBase64: audioBuf.length > 0 ? audioBuf.toString('base64') : '',
+          languageCode: sentenceLang,
+          ttsMs,
+        });
+      });
+    };
+
+    const conversationResult = await conversation.processCallerUtteranceStream(
+      trimmedText,
+      session,
+      (token) => {
+        options.onToken?.(token);
+        const completed = chunker.push(token);
+        for (const sentence of completed) {
+          enqueueSentenceTTS(sentence, sentenceIndex++);
+        }
+      },
+      options.clinicalContext
+    );
+
+    const leftover = chunker.flush();
+    if (leftover) {
+      enqueueSentenceTTS(leftover, sentenceIndex++);
+    }
+
+    await ttsChain;
+
+    const { responseText, toolExecutions, llmTtftMs, llmTotalMs, modelUsed } = conversationResult;
+    const resolvedLanguage = resolveOutputLanguageCode(responseText, inferredInputLang);
+
+    this.sessionManager.addTranscriptItem(callId, {
+      id: `item_${Date.now()}_assistant`,
+      speaker: 'assistant',
+      text: responseText,
+      timestamp: Date.now(),
+      final: true,
+    });
+
+    const liveStructuredData = {
+      ...(session.structuredData || {}),
+      ...(extractor ? extractor.getCurrentState() : {}),
+      ...instantFindings,
+    };
+
+    return {
+      responseText,
+      detectedLanguage: resolvedLanguage,
+      liveStructuredData,
+      escalation: escalationResult,
+      toolExecutions,
+      metrics: {
+        llmTtftMs,
+        llmTotalMs,
+        ttsTtfaMs,
+        totalMs: Date.now() - turnStart,
+        modelUsed,
+      },
     };
   }
 

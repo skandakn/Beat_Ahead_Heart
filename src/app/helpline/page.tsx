@@ -26,8 +26,21 @@ import Link from 'next/link';
 import { filterAcousticEcho } from '@/core/utils/echo-filter';
 import { extractCardiacFindings } from '@/core/extraction/deterministic-extractor';
 import { cn } from '@/lib/utils';
-import { unlockAudioContext, playVoiceAudio } from '@/lib/voice/audio-player';
+import {
+  unlockAudioContext,
+  playVoiceAudio,
+  createStreamingAudioQueue,
+  type StreamingAudioQueue,
+} from '@/lib/voice/audio-player';
 import { SpeechRecorder } from '@/lib/voice/speech-recorder';
+import { useSimulation } from '@/lib/simulation/SimulationContext';
+import { useHardwareSerial } from '@/lib/hardware/HardwareSerialContext';
+import {
+  streamVoiceTurn,
+  buildClinicalTelemetryContext,
+  type VoiceTurnLatencyMetrics,
+} from '@/lib/voice/stream-client';
+import type { ClinicalTelemetryContext } from '@/core/types/providers';
 
 const HELPLINE_LANGUAGES = [
   { code: 'auto', label: 'Auto (All Languages)' },
@@ -47,22 +60,57 @@ const HELPLINE_LANGUAGES = [
 ];
 
 export default function HelplinePage() {
+  const sim = useSimulation();
+  const hw = useHardwareSerial();
+  const clinicalContextRef = useRef<ClinicalTelemetryContext | undefined>(undefined);
+  useEffect(() => {
+    clinicalContextRef.current = buildClinicalTelemetryContext(sim, hw);
+  }, [
+    sim.currentScore?.score,
+    sim.currentScore?.label,
+    sim.currentScore?.baseline,
+    sim.currentSample?.heartRate,
+    sim.currentSample?.hrv,
+    sim.currentSample?.spo2,
+    sim.baseline?.isi,
+    sim.modelProbability,
+    sim.modelAlert,
+    sim.scenario,
+    hw.isConnected,
+    hw.heartRate,
+    hw.stDeviationMm,
+    hw.isiScore,
+  ]);
+
   const [isConnected, setIsConnected] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [isThinking, setIsThinking] = useState(false);
   const [callId, setCallId] = useState('');
+  const callIdRef = useRef('');
   const [callDuration, setCallDuration] = useState(0);
   const [languageCode, setLanguageCode] = useState('auto');
   const languageCodeRef = useRef('auto');
   const [transcripts, setTranscripts] = useState<
-    { speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
+    { id?: string; speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
   >([]);
+  const transcriptsRef = useRef<
+    { id?: string; speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
+  >([]);
+  useEffect(() => {
+    transcriptsRef.current = transcripts;
+  }, [transcripts]);
   const [extractedData, setExtractedData] = useState<Record<string, any>>({});
   const [inputMessage, setInputMessage] = useState('');
+  const [turnMetrics, setTurnMetrics] = useState<VoiceTurnLatencyMetrics | null>(null);
 
   const speechRecorderRef = useRef<SpeechRecorder | null>(null);
   const cancelAudioRef = useRef<(() => void) | null>(null);
+  const audioQueueRef = useRef<StreamingAudioQueue | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const sttStartRef = useRef<number>(0);
+  const lastSttMsRef = useRef<number | undefined>(undefined);
   const isPlayingRef = useRef(false);
   const lastAudioEndTimeRef = useRef<number>(0);
   const recentAssistantTextsRef = useRef<string[]>([
@@ -82,6 +130,14 @@ export default function HelplinePage() {
   };
 
   const stopCurrentAudio = () => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    if (audioQueueRef.current) {
+      audioQueueRef.current.stopAll();
+      audioQueueRef.current = null;
+    }
     if (cancelAudioRef.current) {
       cancelAudioRef.current();
       cancelAudioRef.current = null;
@@ -139,13 +195,16 @@ export default function HelplinePage() {
       unlockAudioContext();
       stopCurrentAudio();
       const newCallId = `browser_helpline_${Date.now()}`;
+      callIdRef.current = newCallId;
       setCallId(newCallId);
       setIsConnected(true);
+      isConnectedRef.current = true;
 
       const DEFAULT_GREETING = "Hello! I'm the BeatAhead 24/7 AI Assistant. Ask me anything or describe any symptoms in any language.";
 
       setTranscripts([
         {
+          id: `greeting_${Date.now()}`,
           speaker: 'assistant',
           text: DEFAULT_GREETING,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -158,10 +217,22 @@ export default function HelplinePage() {
         speechRecorderRef.current = new SpeechRecorder({
           languageCode: languageCodeRef.current,
           onTranscript: (userText, detectedLang) => {
-            handleSendUtterance(userText, newCallId, detectedLang);
+            if (sttStartRef.current > 0) {
+              lastSttMsRef.current = Math.round(performance.now() - sttStartRef.current);
+              sttStartRef.current = 0;
+            }
+            handleSendUtterance(userText, callIdRef.current || newCallId, detectedLang);
           },
           onListeningChange: (listening) => {
             setIsListening(listening);
+          },
+          onTranscribingChange: (transcribing) => {
+            setIsTranscribing(transcribing);
+            if (transcribing) {
+              sttStartRef.current = performance.now();
+            } else {
+              sttStartRef.current = 0;
+            }
           },
         });
       }
@@ -175,6 +246,8 @@ export default function HelplinePage() {
           callerId: 'Patient (Emergency Triage)',
         }),
       }).catch(() => {});
+
+      return newCallId;
     } catch (e: any) {
       console.error('Failed to start helpline session:', e);
     }
@@ -199,7 +272,11 @@ export default function HelplinePage() {
     setIsSpeaking(false);
   };
 
-  const handleSendUtterance = async (text: string, currentCallId = callId, detectedLang?: string) => {
+  const handleSendUtterance = async (
+    text: string,
+    currentCallId = callIdRef.current || callId,
+    detectedLang?: string
+  ) => {
     if (!text.trim()) return;
     const clean = text.trim();
 
@@ -213,9 +290,18 @@ export default function HelplinePage() {
     const textToSend = echoCheck.isPartialEcho ? echoCheck.cleanedText : clean;
     if (!textToSend || textToSend.length < 1) return;
 
+    // Instant barge-in: abort active stream + stop queued audio immediately
+    unlockAudioContext();
     stopCurrentAudio();
 
-    const historyPayload = transcripts
+    const activeCallId = currentCallId || callIdRef.current || `browser_helpline_${Date.now()}`;
+    callIdRef.current = activeCallId;
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
+    const sttMsForTurn = lastSttMsRef.current;
+    lastSttMsRef.current = undefined;
+
+    const historyPayload = transcriptsRef.current
       .filter((item) => item.speaker === 'patient' || item.speaker === 'assistant')
       .slice(-6)
       .map((item) => ({
@@ -232,6 +318,7 @@ export default function HelplinePage() {
     setTranscripts((prev) => [
       ...prev,
       {
+        id: `patient_${Date.now()}`,
         speaker: 'patient',
         text: textToSend,
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -239,48 +326,114 @@ export default function HelplinePage() {
     ]);
 
     setIsThinking(true);
+    const activeLang =
+      detectedLang || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined);
+    const assistantMsgId = `assistant_${Date.now()}`;
+    const turnStartedAt = Date.now();
+
+    const queue = createStreamingAudioQueue({
+      languageCode: activeLang,
+      onPlaybackStart: () => {
+        if (abortController.signal.aborted) return;
+        isPlayingRef.current = true;
+        setIsSpeaking(true);
+        speechRecorderRef.current?.stop();
+      },
+      onAllEnded: () => {
+        if (audioQueueRef.current !== queue) return;
+        isPlayingRef.current = false;
+        setIsSpeaking(false);
+        lastAudioEndTimeRef.current = Date.now();
+        if (isConnectedRef.current) {
+          setTimeout(() => {
+            if (isConnectedRef.current && !isPlayingRef.current) {
+              speechRecorderRef.current?.start();
+            }
+          }, 350);
+        }
+      },
+      onError: (err) => {
+        console.warn('[Helpline StreamAudio] Chunk playback fallback error:', err);
+      },
+    });
+    audioQueueRef.current = queue;
 
     try {
-      const activeLang =
-        detectedLang || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined);
+      const doneResult = await streamVoiceTurn({
+        callId: activeCallId,
+        message: textToSend,
+        languageCode: activeLang,
+        history: historyPayload,
+        clinicalContext: clinicalContextRef.current,
+        signal: abortController.signal,
+        onToken: (_token, accumulated) => {
+          if (abortController.signal.aborted) return;
+          setIsThinking(false);
+          setTranscripts((prev) => {
+            const idx = prev.findIndex((m) => m.id === assistantMsgId);
+            const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            if (idx === -1) {
+              return [...prev, { id: assistantMsgId, speaker: 'assistant', text: accumulated, time: timeStr }];
+            }
+            const next = [...prev];
+            next[idx] = { ...next[idx], text: accumulated };
+            return next;
+          });
+        },
+        onAudio: (chunk) => {
+          if (abortController.signal.aborted) return;
+          queue.enqueueChunk(chunk.audioBase64, chunk.text, chunk.languageCode);
+        },
+        onDone: (done) => {
+          if (abortController.signal.aborted) return;
+          setIsThinking(false);
+          if (done.responseText) {
+            recentAssistantTextsRef.current.push(done.responseText);
+            setTranscripts((prev) => {
+              const idx = prev.findIndex((m) => m.id === assistantMsgId);
+              const entry = {
+                id: assistantMsgId,
+                speaker: 'assistant' as const,
+                text: done.responseText,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              };
+              if (idx === -1) return [...prev, entry];
+              const next = [...prev];
+              next[idx] = entry;
+              return next;
+            });
+          }
 
-      const res = await fetch('/api/voice/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'utterance',
-          callId: currentCallId,
-          message: textToSend,
-          languageCode: activeLang,
-          history: historyPayload,
-        }),
+          if (done.metrics || sttMsForTurn !== undefined) {
+            setTurnMetrics({
+              ...(done.metrics || {}),
+              sttMs: sttMsForTurn,
+              totalMs: done.metrics?.totalMs ?? Date.now() - turnStartedAt,
+            });
+          }
+
+          if (done.structuredData) {
+            setExtractedData(done.structuredData);
+          }
+
+          queue.markStreamComplete();
+        },
       });
 
-      const data = await res.json();
-      setIsThinking(false);
-
-      if (data.success) {
-        if (data.responseText) {
-          recentAssistantTextsRef.current.push(data.responseText);
-        }
-
-        setTranscripts((prev) => [
-          ...prev,
-          {
-            speaker: 'assistant',
-            text: data.responseText,
-            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-          },
-        ]);
-
-        playAssistantAudio(data.audioBase64, data.responseText, data.detectedLanguage || activeLang);
-
-        if (data.structuredData) {
-          setExtractedData(data.structuredData);
-        }
+      if (!doneResult && !abortController.signal.aborted) {
+        setIsThinking(false);
+        queue.markStreamComplete();
       }
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || abortController.signal.aborted) {
+        return;
+      }
+      queue.stopAll();
       setIsThinking(false);
+    } finally {
+      if (streamAbortRef.current === abortController) {
+        streamAbortRef.current = null;
+      }
     }
   };
 
@@ -428,20 +581,37 @@ export default function HelplinePage() {
 
               {/* Status Bar */}
               {isConnected && (
-                <div className="flex items-center justify-between border-t border-slate-800 bg-slate-950/60 px-5 py-2.5 text-xs text-slate-400">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 bg-slate-950/60 px-5 py-2.5 text-xs text-slate-400">
                   <div className="flex items-center gap-2">
                     {isSpeaking ? (
                       <span className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-                        <Volume2 className="h-4 w-4 animate-bounce" /> Audio Responding (ElevenLabs TTS)
+                        <Volume2 className="h-4 w-4 animate-bounce" /> Audio Responding (Sarvam AI Streaming)
+                      </span>
+                    ) : isTranscribing ? (
+                      <span className="flex items-center gap-1.5 text-sky-400 font-semibold">
+                        <Sparkles className="h-4 w-4 animate-spin" /> Transcribing with Sarvam AI...
                       </span>
                     ) : isListening ? (
                       <span className="flex items-center gap-1.5 text-amber-400 font-semibold">
                         <Mic className="h-4 w-4 animate-pulse" /> Microphone Active (Listening)
                       </span>
+                    ) : isThinking ? (
+                      <span className="flex items-center gap-1.5 text-blue-400 font-semibold">
+                        <HeartPulse className="h-4 w-4 animate-pulse" /> Streaming response...
+                      </span>
                     ) : (
-                      <span>Ready</span>
+                      <span>Ready • ISI {Math.round(hw.isConnected && hw.isiScore > 0 ? hw.isiScore : sim.currentScore?.score ?? 0)}</span>
                     )}
                   </div>
+                  {turnMetrics && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-slate-400">
+                      {turnMetrics.sttMs !== undefined && <span>STT {turnMetrics.sttMs}ms</span>}
+                      {turnMetrics.llmTtftMs !== undefined && <span>TTFT {turnMetrics.llmTtftMs}ms</span>}
+                      {turnMetrics.ttsTtfaMs !== undefined && <span>TTFA {turnMetrics.ttsTtfaMs}ms</span>}
+                      {turnMetrics.totalMs !== undefined && <span>Total {turnMetrics.totalMs}ms</span>}
+                      {turnMetrics.modelUsed && <span className="text-slate-500">({turnMetrics.modelUsed})</span>}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -452,9 +622,10 @@ export default function HelplinePage() {
                   if (!inputMessage.trim()) return;
                   const text = inputMessage.trim();
                   setInputMessage('');
-                  if (!isConnected) {
-                    startSession().then(() => {
-                      setTimeout(() => handleSendUtterance(text), 1200);
+                  stopCurrentAudio();
+                  if (!isConnectedRef.current) {
+                    startSession().then((newId) => {
+                      setTimeout(() => handleSendUtterance(text, newId), 500);
                     });
                   } else {
                     handleSendUtterance(text);

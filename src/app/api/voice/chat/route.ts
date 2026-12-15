@@ -8,6 +8,7 @@ export async function POST(request: Request) {
     let callerId = 'Patient';
     let languageCode: string | undefined;
     let history: Array<{ role: 'user' | 'assistant'; content: string }> | undefined;
+    let clinicalContext: Record<string, unknown> | undefined;
 
     try {
       const body = await request.json().catch(() => ({}));
@@ -20,6 +21,9 @@ export async function POST(request: Request) {
       }
       if (Array.isArray(body.history)) {
         history = body.history;
+      }
+      if (body.clinicalContext && typeof body.clinicalContext === 'object') {
+        clinicalContext = body.clinicalContext;
       }
 
     const voiceAgent = getDefaultVoiceAgent();
@@ -68,11 +72,17 @@ export async function POST(request: Request) {
       });
     }
 
-    const utterancePromise = voiceAgent.handleCallerUtterance(callId, message, languageCode, history);
+    const utterancePromise = voiceAgent.handleCallerUtterance(
+      callId,
+      message,
+      languageCode,
+      history,
+      clinicalContext as any
+    );
     const timeoutPromise = new Promise<never>((_, reject) =>
       setTimeout(() => reject(new Error('Voice turn timeout safeguard')), 15000)
     );
-    const { responseText, audioBuffer, detectedLanguage, liveStructuredData, toolExecutions } =
+    const { responseText, audioBuffer, detectedLanguage, liveStructuredData, toolExecutions, metrics } =
       await Promise.race([utterancePromise, timeoutPromise]);
 
     return NextResponse.json({
@@ -83,6 +93,7 @@ export async function POST(request: Request) {
       audioBase64: audioBuffer && audioBuffer.length > 0 ? audioBuffer.toString('base64') : null,
       structuredData: liveStructuredData,
       toolExecutions,
+      metrics,
     });
   } catch (error: any) {
     console.error('[Voice Chat API] Error:', error);

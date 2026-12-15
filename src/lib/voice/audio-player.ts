@@ -314,3 +314,197 @@ export function speakTextFallback(
     } catch {}
   };
 }
+
+export interface StreamingAudioQueueOptions {
+  languageCode?: string;
+  onPlaybackStart?: () => void;
+  onAllEnded?: () => void;
+  onError?: (error: unknown) => void;
+}
+
+export interface StreamingAudioQueue {
+  enqueueChunk: (audioBase64: string, fallbackText?: string, languageCode?: string) => Promise<void>;
+  markStreamComplete: () => void;
+  stopAll: () => void;
+}
+
+/**
+ * Schedules sequential sentence-level PCM/WAV chunks onto a shared Web Audio timeline
+ * for gapless low-latency playback, with instant stopAll() barge-in cancellation.
+ */
+export function createStreamingAudioQueue(
+  options: StreamingAudioQueueOptions = {}
+): StreamingAudioQueue {
+  const audioCtx = unlockAudioContext();
+  let cancelled = false;
+  let streamCompleted = false;
+  let endedNotified = false;
+  let startedNotified = false;
+  let nextStartTime = audioCtx ? audioCtx.currentTime : 0;
+  let pendingEncodeTasks = 0;
+  let activePlaybackCount = 0;
+
+  const activeSources = new Set<AudioBufferSourceNode>();
+  const activeFallbackCancels = new Set<() => void>();
+  let decodeChain: Promise<void> = Promise.resolve();
+
+  const notifyStart = () => {
+    if (!startedNotified && !cancelled) {
+      startedNotified = true;
+      options.onPlaybackStart?.();
+    }
+  };
+
+  const maybeFinish = () => {
+    if (
+      !cancelled &&
+      !endedNotified &&
+      streamCompleted &&
+      pendingEncodeTasks === 0 &&
+      activePlaybackCount === 0
+    ) {
+      endedNotified = true;
+      options.onAllEnded?.();
+    }
+  };
+
+  const scheduleFallback = (text: string, lang?: string): Promise<void> => {
+    return new Promise<void>((resolve) => {
+      if (cancelled || !text.trim()) {
+        resolve();
+        return;
+      }
+
+      activePlaybackCount++;
+      let finished = false;
+      let cancelFn: () => void = () => {};
+
+      const finalize = () => {
+        if (finished) return;
+        finished = true;
+        activeFallbackCancels.delete(cancelFn);
+        activePlaybackCount = Math.max(0, activePlaybackCount - 1);
+        maybeFinish();
+        resolve();
+      };
+
+      cancelFn = speakTextFallback(text, {
+        languageCode: lang || options.languageCode,
+        onStarted: notifyStart,
+        onEnded: finalize,
+        onError: () => finalize(),
+      });
+
+      if (cancelled) {
+        cancelFn();
+        finalize();
+        return;
+      }
+
+      activeFallbackCancels.add(cancelFn);
+    });
+  };
+
+  const enqueueChunk = (
+    audioBase64: string,
+    fallbackText?: string,
+    languageCode?: string
+  ): Promise<void> => {
+    if (cancelled) return Promise.resolve();
+
+    pendingEncodeTasks++;
+    decodeChain = decodeChain
+      .then(async () => {
+        if (cancelled) return;
+
+        if (audioBase64 && audioBase64.length >= 16 && audioCtx) {
+          try {
+            if (audioCtx.state === "suspended") {
+              await audioCtx.resume();
+            }
+            if (cancelled) return;
+
+            const arrayBuffer = base64ToArrayBuffer(audioBase64);
+            const audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+            if (cancelled) return;
+
+            const source = audioCtx.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(audioCtx.destination);
+
+            const now = audioCtx.currentTime;
+            const startAt = Math.max(now + 0.01, nextStartTime);
+            nextStartTime = startAt + audioBuffer.duration;
+
+            activeSources.add(source);
+            activePlaybackCount++;
+            notifyStart();
+
+            source.onended = () => {
+              activeSources.delete(source);
+              activePlaybackCount = Math.max(0, activePlaybackCount - 1);
+              maybeFinish();
+            };
+
+            source.start(startAt);
+            return;
+          } catch (err) {
+            console.warn("[StreamingAudioQueue] Web Audio chunk decode failed, falling back:", err);
+            options.onError?.(err);
+          }
+        }
+
+        if (fallbackText && fallbackText.trim().length > 0 && !cancelled) {
+          // Wait until any previously scheduled Web Audio finishes before native SpeechSynthesis speaks
+          if (audioCtx && nextStartTime > audioCtx.currentTime + 0.05) {
+            const waitMs = Math.min(12000, Math.round((nextStartTime - audioCtx.currentTime) * 1000));
+            await new Promise<void>((r) => setTimeout(r, waitMs));
+          }
+          if (!cancelled) {
+            await scheduleFallback(fallbackText, languageCode);
+          }
+        }
+      })
+      .finally(() => {
+        pendingEncodeTasks = Math.max(0, pendingEncodeTasks - 1);
+        maybeFinish();
+      });
+
+    return decodeChain;
+  };
+
+  const markStreamComplete = () => {
+    decodeChain.then(() => {
+      streamCompleted = true;
+      maybeFinish();
+    });
+  };
+
+  const stopAll = () => {
+    cancelled = true;
+    for (const source of activeSources) {
+      try {
+        source.onended = null;
+        source.stop(0);
+        source.disconnect();
+      } catch {}
+    }
+    activeSources.clear();
+
+    for (const cancelFallback of activeFallbackCancels) {
+      try {
+        cancelFallback();
+      } catch {}
+    }
+    activeFallbackCancels.clear();
+
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {}
+    }
+    activePlaybackCount = 0;
+  };
+
+  return { enqueueChunk, markStreamComplete, stopAll };
+}

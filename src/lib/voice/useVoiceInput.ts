@@ -40,7 +40,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
     };
   }, []);
 
-  // MediaRecorder + Groq Whisper Fallback
+  // MediaRecorder + Sarvam/Whisper STT Fallback
   const startMediaRecorderFallback = useCallback(async () => {
     if (!navigator.mediaDevices?.getUserMedia) {
       setErrorMessage("Microphone is not supported in this browser.");
@@ -50,7 +50,23 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      const preferredTypes = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/mp4",
+        "audio/ogg;codecs=opus",
+        "audio/ogg",
+      ];
+      const supportedType = preferredTypes.find(
+        (t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported?.(t)
+      );
+      const recorder = supportedType
+        ? new MediaRecorder(stream, { mimeType: supportedType })
+        : new MediaRecorder(stream);
+      const rawMime = recorder.mimeType || supportedType || "audio/webm";
+      const cleanMime = rawMime.split(";")[0].trim() || "audio/webm";
+      const ext = cleanMime.includes("mp4") ? "mp4" : cleanMime.includes("ogg") ? "ogg" : "webm";
+
       mediaRecorderRef.current = recorder;
       audioChunksRef.current = [];
 
@@ -64,12 +80,15 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
         stream.getTracks().forEach((track) => track.stop());
         if (audioChunksRef.current.length > 0) {
           setIsTranscribing(true);
-          const audioBlob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+          const audioBlob = new Blob(audioChunksRef.current, { type: cleanMime });
           audioChunksRef.current = [];
 
           try {
             const formData = new FormData();
-            formData.append("file", audioBlob, "speech.webm");
+            formData.append("file", audioBlob, `speech.${ext}`);
+            if (lang) {
+              formData.append("languageCode", lang);
+            }
             const res = await fetch("/api/voice/transcribe", {
               method: "POST",
               body: formData,
@@ -85,7 +104,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
               setErrorMessage(null);
             }
           } catch (err: any) {
-            console.warn("Groq Whisper transcription failed:", err);
+            console.warn("Voice transcription failed:", err);
             setErrorMessage("Could not transcribe speech. Please try again.");
           } finally {
             setIsTranscribing(false);

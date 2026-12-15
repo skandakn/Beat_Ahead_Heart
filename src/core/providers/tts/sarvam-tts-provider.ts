@@ -1,5 +1,6 @@
 import { TextToSpeechProvider, TTSAudioFormat } from '../../types/providers';
 import { detectLanguageCodeFromText, isSarvamSupportedLanguage } from '../../utils/language-detect';
+import { cleanTextForTTS } from '../../utils/sentence-chunker';
 
 export interface SarvamTTSConfig {
   apiKey?: string;
@@ -64,12 +65,19 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
 
     const targetLanguage = inferredFromText || requestedLang || this.languageCode;
 
+    const cleanedText = cleanTextForTTS(text).slice(0, 2500);
+    if (!cleanedText) {
+      return Buffer.alloc(0);
+    }
+
     const requestBody: Record<string, unknown> = {
-      text: text.slice(0, 2500),
+      text: cleanedText,
       target_language_code: targetLanguage,
       speaker: options?.voiceId || this.defaultSpeaker,
       model: options?.model || this.model,
       output_audio_codec: codec,
+      enable_preprocessing: true,
+      pace: 1.05,
     };
 
     if (options?.format?.sampleRate) {

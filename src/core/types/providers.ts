@@ -42,6 +42,20 @@ export interface LLMMessage {
   toolCallId?: string;
 }
 
+export interface ClinicalTelemetryContext {
+  isiScore?: number;
+  isiLabel?: string;
+  baselineIsi?: number;
+  heartRate?: number;
+  hrv?: number;
+  spo2?: number;
+  stDeviationMm?: number;
+  modelProbability?: number;
+  modelAlert?: boolean;
+  hardwareConnected?: boolean;
+  scenario?: string;
+}
+
 export interface LLMGenerateOptions {
   messages: LLMMessage[];
   systemInstruction?: string;
@@ -67,6 +81,10 @@ export interface LLMResponse {
 export interface LLMProvider {
   name: string;
   generateResponse(options: LLMGenerateOptions): Promise<LLMResponse>;
+  generateResponseStream?(
+    options: LLMGenerateOptions,
+    onToken: (token: string) => void
+  ): Promise<LLMResponse & { ttftMs?: number; modelUsed?: string }>;
   extractStructuredData(
     transcriptText: string,
     currentData: ExtractedDataState,

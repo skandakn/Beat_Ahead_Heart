@@ -27,8 +27,21 @@ import { usePathname } from 'next/navigation';
 import { filterAcousticEcho } from '@/core/utils/echo-filter';
 import { extractCardiacFindings } from '@/core/extraction/deterministic-extractor';
 import { cn } from '@/lib/utils';
-import { unlockAudioContext, playVoiceAudio } from '@/lib/voice/audio-player';
+import {
+  unlockAudioContext,
+  playVoiceAudio,
+  createStreamingAudioQueue,
+  type StreamingAudioQueue,
+} from '@/lib/voice/audio-player';
 import { SpeechRecorder } from '@/lib/voice/speech-recorder';
+import { useSimulation } from '@/lib/simulation/SimulationContext';
+import { useHardwareSerial } from '@/lib/hardware/HardwareSerialContext';
+import {
+  streamVoiceTurn,
+  buildClinicalTelemetryContext,
+  type VoiceTurnLatencyMetrics,
+} from '@/lib/voice/stream-client';
+import type { ClinicalTelemetryContext } from '@/core/types/providers';
 
 interface SymptomState {
   value: any;
@@ -59,6 +72,28 @@ const VOICE_LANGUAGES = [
 export function CardiacVoiceWidget() {
   const { t } = useI18n();
   const pathname = usePathname();
+  const sim = useSimulation();
+  const hw = useHardwareSerial();
+  const clinicalContextRef = useRef<ClinicalTelemetryContext | undefined>(undefined);
+  useEffect(() => {
+    clinicalContextRef.current = buildClinicalTelemetryContext(sim, hw);
+  }, [
+    sim.currentScore?.score,
+    sim.currentScore?.label,
+    sim.currentScore?.baseline,
+    sim.currentSample?.heartRate,
+    sim.currentSample?.hrv,
+    sim.currentSample?.spo2,
+    sim.baseline?.isi,
+    sim.modelProbability,
+    sim.modelAlert,
+    sim.scenario,
+    hw.isConnected,
+    hw.heartRate,
+    hw.stDeviationMm,
+    hw.isiScore,
+  ]);
+
   const [isOpen, setIsOpen] = useState(false);
   const [isConnected, setIsConnected] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -72,9 +107,11 @@ export function CardiacVoiceWidget() {
   const [callDuration, setCallDuration] = useState(0);
   const [textInput, setTextInput] = useState('');
   const [transcripts, setTranscripts] = useState<
-    { speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
+    { id?: string; speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
   >([]);
-  const transcriptsRef = useRef<{ speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]>([]);
+  const transcriptsRef = useRef<
+    { id?: string; speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
+  >([]);
   useEffect(() => {
     transcriptsRef.current = transcripts;
   }, [transcripts]);
@@ -84,10 +121,15 @@ export function CardiacVoiceWidget() {
   const languageCodeRef = useRef<string>('auto');
   const [urgencyBadge, setUrgencyBadge] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
+  const [turnMetrics, setTurnMetrics] = useState<VoiceTurnLatencyMetrics | null>(null);
 
   // Audio & Speech References
   const speechRecorderRef = useRef<SpeechRecorder | null>(null);
   const cancelAudioRef = useRef<(() => void) | null>(null);
+  const audioQueueRef = useRef<StreamingAudioQueue | null>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const sttStartRef = useRef<number>(0);
+  const lastSttMsRef = useRef<number | undefined>(undefined);
   const isPlayingRef = useRef(false);
   const isAudioPausedRef = useRef(false);
   const lastAssistantTextRef = useRef<string>(DEFAULT_CARDIAC_GREETING);
@@ -130,6 +172,14 @@ export function CardiacVoiceWidget() {
   }, []);
 
   const stopCurrentAudio = useCallback(() => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    if (audioQueueRef.current) {
+      audioQueueRef.current.stopAll();
+      audioQueueRef.current = null;
+    }
     if (cancelAudioRef.current) {
       cancelAudioRef.current();
       cancelAudioRef.current = null;
@@ -212,9 +262,14 @@ export function CardiacVoiceWidget() {
       const cleanText = echoCheck.isPartialEcho ? echoCheck.cleanedText : trimmed;
       if (!cleanText || cleanText.length < 1) return;
 
-      // Stop any lingering audio immediately upon user speaking
+      // Stop any lingering audio or active stream immediately (instant barge-in)
       unlockAudioContext();
       stopCurrentAudio();
+
+      const abortController = new AbortController();
+      streamAbortRef.current = abortController;
+      const sttMsForTurn = lastSttMsRef.current;
+      lastSttMsRef.current = undefined;
 
       // Capture recent history for stateless serverless continuity
       const historyPayload = transcriptsRef.current
@@ -240,6 +295,7 @@ export function CardiacVoiceWidget() {
       setTranscripts((prev) => [
         ...prev,
         {
+          id: `patient_${Date.now()}`,
           speaker: 'patient',
           text: cleanText,
           time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -247,67 +303,176 @@ export function CardiacVoiceWidget() {
       ]);
 
       setIsThinking(true);
-      setStatusMessage('Analyzing cardiac indicators & protocol...');
+      setStatusMessage('Streaming clinical brain & Sarvam voice...');
+
+      const activeLang =
+        detectedLang || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined);
+      const assistantMsgId = `assistant_${Date.now()}`;
+      const turnStartedAt = Date.now();
+
+      const queue = createStreamingAudioQueue({
+        languageCode: activeLang,
+        onPlaybackStart: () => {
+          if (abortController.signal.aborted) return;
+          isPlayingRef.current = true;
+          setIsSpeaking(true);
+          speechRecorderRef.current?.stop();
+        },
+        onAllEnded: () => {
+          if (audioQueueRef.current !== queue) return;
+          isPlayingRef.current = false;
+          setIsSpeaking(false);
+          lastAudioEndTimeRef.current = Date.now();
+          if (isConnectedRef.current) {
+            setTimeout(() => {
+              if (isConnectedRef.current && !isPlayingRef.current) {
+                speechRecorderRef.current?.start();
+              }
+            }, 350);
+          }
+        },
+        onError: (err) => {
+          console.warn('[Widget StreamAudio] Chunk playback fallback error:', err);
+        },
+      });
+      audioQueueRef.current = queue;
 
       try {
-        const activeLang =
-          detectedLang || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined);
+        const doneResult = await streamVoiceTurn({
+          callId: activeCallId,
+          message: cleanText,
+          languageCode: activeLang,
+          history: historyPayload,
+          clinicalContext: clinicalContextRef.current,
+          signal: abortController.signal,
+          onToken: (_token, accumulated) => {
+            if (abortController.signal.aborted) return;
+            setIsThinking(false);
+            setStatusMessage('Responding with Sarvam AI...');
+            setTranscripts((prev) => {
+              const idx = prev.findIndex((m) => m.id === assistantMsgId);
+              const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+              if (idx === -1) {
+                return [...prev, { id: assistantMsgId, speaker: 'assistant', text: accumulated, time: timeStr }];
+              }
+              const next = [...prev];
+              next[idx] = { ...next[idx], text: accumulated };
+              return next;
+            });
+          },
+          onAudio: (chunk) => {
+            if (abortController.signal.aborted) return;
+            queue.enqueueChunk(chunk.audioBase64, chunk.text, chunk.languageCode);
+          },
+          onDone: (done) => {
+            if (abortController.signal.aborted) return;
+            setIsThinking(false);
+            setStatusMessage('Triage Line Connected • Active');
 
-        const res = await fetch('/api/voice/chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'utterance',
-            callId: activeCallId,
-            message: cleanText,
-            languageCode: activeLang,
-            history: historyPayload,
-          }),
+            const finalText = done.responseText;
+            if (finalText) {
+              recentAssistantTextsRef.current.push(finalText);
+              lastAssistantTextRef.current = finalText;
+              setTranscripts((prev) => {
+                const idx = prev.findIndex((m) => m.id === assistantMsgId);
+                const entry = {
+                  id: assistantMsgId,
+                  speaker: 'assistant' as const,
+                  text: finalText,
+                  time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+                };
+                if (idx === -1) return [...prev, entry];
+                const next = [...prev];
+                next[idx] = entry;
+                return next;
+              });
+            }
+
+            if (done.metrics || sttMsForTurn !== undefined) {
+              setTurnMetrics({
+                ...(done.metrics || {}),
+                sttMs: sttMsForTurn,
+                totalMs: done.metrics?.totalMs ?? Date.now() - turnStartedAt,
+              });
+            }
+
+            if (done.structuredData) {
+              setExtractedData((prev) => ({
+                ...prev,
+                ...done.structuredData,
+              }));
+
+              const urgency = done.structuredData.urgency_level?.value;
+              if (urgency === 'CRITICAL_EMERGENCY' || String(urgency).toLowerCase().includes('critical')) {
+                setUrgencyBadge('CRITICAL EMERGENCY');
+              } else if (urgency === 'HIGH_RISK_URGENT' || String(urgency).toLowerCase().includes('high')) {
+                setUrgencyBadge('HIGH RISK');
+              }
+            }
+
+            queue.markStreamComplete();
+          },
+          onError: (streamErr) => {
+            console.warn('[Widget Stream] Stream error event:', streamErr);
+          },
         });
 
-        const data = await res.json();
-        setIsThinking(false);
-
-        if (data.success) {
-          setStatusMessage('Triage Line Connected • Active');
-
-          if (data.responseText) {
-            recentAssistantTextsRef.current.push(data.responseText);
-            lastAssistantTextRef.current = data.responseText;
-          }
-
-          setTranscripts((prev) => [
-            ...prev,
-            {
-              speaker: 'assistant',
-              text: data.responseText,
-              time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-            },
-          ]);
-
-          playAssistantAudio(data.audioBase64, data.responseText, data.detectedLanguage || activeLang);
-
-          if (data.structuredData) {
-            setExtractedData((prev) => ({
-              ...prev,
-              ...data.structuredData,
-            }));
-
-            const urgency = data.structuredData.urgency_level?.value;
-            if (urgency === 'CRITICAL_EMERGENCY' || String(urgency).toLowerCase().includes('critical')) {
-              setUrgencyBadge('CRITICAL EMERGENCY');
-            } else if (urgency === 'HIGH_RISK_URGENT' || String(urgency).toLowerCase().includes('high')) {
-              setUrgencyBadge('HIGH RISK');
-            }
-          }
+        if (!doneResult && !abortController.signal.aborted) {
+          setIsThinking(false);
+          queue.markStreamComplete();
         }
       } catch (err: any) {
+        if (err?.name === 'AbortError' || abortController.signal.aborted) {
+          return;
+        }
+        queue.stopAll();
         setIsThinking(false);
         console.error('Turn processing error:', err);
         setStatusMessage('Error processing turn: ' + err.message);
+      } finally {
+        if (streamAbortRef.current === abortController) {
+          streamAbortRef.current = null;
+        }
       }
     },
     [callId, extractedData, playAssistantAudio, stopCurrentAudio]
+  );
+
+  const ensureSpeechRecorder = useCallback(
+    (fallbackCallId?: string) => {
+      if (!speechRecorderRef.current) {
+        speechRecorderRef.current = new SpeechRecorder({
+          languageCode: languageCodeRef.current,
+          onTranscript: (userText, detectedLang) => {
+            if (sttStartRef.current > 0) {
+              lastSttMsRef.current = Math.round(performance.now() - sttStartRef.current);
+              sttStartRef.current = 0;
+            }
+            sendPatientUtterance(userText, callIdRef.current || fallbackCallId, detectedLang);
+          },
+          onListeningChange: (listening) => {
+            setIsListening(listening);
+          },
+          onTranscribingChange: (transcribing) => {
+            setIsTranscribing(transcribing);
+            if (transcribing) {
+              sttStartRef.current = performance.now();
+              setStatusMessage('Transcribing speech with Sarvam AI...');
+            } else {
+              sttStartRef.current = 0;
+            }
+          },
+          onError: (err) => {
+            setMicError(err);
+          },
+          onAudioLevel: (lvl) => {
+            setMicAudioLevel(lvl);
+          },
+        });
+      }
+      return speechRecorderRef.current;
+    },
+    [sendPatientUtterance]
   );
 
   // Start call session
@@ -335,30 +500,7 @@ export function CardiacVoiceWidget() {
 
       lastAssistantTextRef.current = DEFAULT_CARDIAC_GREETING;
       playAssistantAudio(null, DEFAULT_CARDIAC_GREETING);
-
-      if (!speechRecorderRef.current) {
-        speechRecorderRef.current = new SpeechRecorder({
-          languageCode: languageCodeRef.current,
-          onTranscript: (userText, detectedLang) => {
-            sendPatientUtterance(userText, newCallId, detectedLang);
-          },
-          onListeningChange: (listening) => {
-            setIsListening(listening);
-          },
-          onTranscribingChange: (transcribing) => {
-            setIsTranscribing(transcribing);
-            if (transcribing) {
-              setStatusMessage('Transcribing speech with Sarvam AI...');
-            }
-          },
-          onError: (err) => {
-            setMicError(err);
-          },
-          onAudioLevel: (lvl) => {
-            setMicAudioLevel(lvl);
-          },
-        });
-      }
+      ensureSpeechRecorder(newCallId);
 
       fetch('/api/voice/chat', {
         method: 'POST',
@@ -375,7 +517,7 @@ export function CardiacVoiceWidget() {
       console.error('Failed to start call:', err);
       setStatusMessage('Connection failed: ' + err.message);
     }
-  }, [playAssistantAudio, sendPatientUtterance, stopCurrentAudio]);
+  }, [ensureSpeechRecorder, playAssistantAudio, stopCurrentAudio]);
 
   // End call session
   const endCall = useCallback(async () => {
@@ -418,38 +560,16 @@ export function CardiacVoiceWidget() {
       setIsListening(false);
     } else {
       stopCurrentAudio();
-      if (!speechRecorderRef.current) {
-        speechRecorderRef.current = new SpeechRecorder({
-          languageCode: languageCodeRef.current,
-          onTranscript: (userText, detectedLang) => {
-            sendPatientUtterance(userText, callIdRef.current, detectedLang);
-          },
-          onListeningChange: (listening) => {
-            setIsListening(listening);
-          },
-          onTranscribingChange: (transcribing) => {
-            setIsTranscribing(transcribing);
-            if (transcribing) {
-              setStatusMessage('Transcribing speech with Sarvam AI...');
-            }
-          },
-          onError: (err) => {
-            setMicError(err);
-          },
-          onAudioLevel: (lvl) => {
-            setMicAudioLevel(lvl);
-          },
-        });
-      }
-      speechRecorderRef.current.start();
+      ensureSpeechRecorder().start();
     }
-  }, [isListening, sendPatientUtterance, startCall, stopCurrentAudio]);
+  }, [ensureSpeechRecorder, isListening, startCall, stopCurrentAudio]);
 
   const handleTextSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!textInput.trim()) return;
     const msg = textInput.trim();
     setTextInput('');
+    stopCurrentAudio();
 
     if (!isConnectedRef.current) {
       startCall().then((newId) => {
@@ -527,7 +647,9 @@ export function CardiacVoiceWidget() {
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-[11px] text-slate-400">Sarvam AI • Gemini • Multilingual</p>
+                  <p className="truncate text-[11px] text-slate-400">
+                    Sarvam AI Streaming • ISI {Math.round(hw.isConnected && hw.isiScore > 0 ? hw.isiScore : sim.currentScore?.score ?? 0)} • {Math.round(hw.isConnected && hw.heartRate > 0 ? hw.heartRate : sim.currentSample?.heartRate ?? 72)} bpm
+                  </p>
                 </div>
               </div>
 
@@ -708,37 +830,50 @@ export function CardiacVoiceWidget() {
 
           {/* Waveform / Voice Activity Bar */}
           {isConnected && (
-            <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900/80 px-4 py-2 text-xs">
-              <div className="flex items-center gap-2">
-                {isSpeaking ? (
-                  <span className="flex items-center gap-1.5 text-emerald-400 font-semibold animate-pulse">
-                    <Volume2 className="h-3.5 w-3.5" /> Speaking (Tap mic to speak)
-                  </span>
-                ) : isTranscribing ? (
-                  <span className="flex items-center gap-1.5 text-sky-400 font-semibold animate-pulse">
-                    <Sparkles className="h-3.5 w-3.5 animate-spin" /> Transcribing with Sarvam AI...
-                  </span>
-                ) : isListening ? (
-                  <span className="flex items-center gap-1.5 text-amber-400 font-semibold">
-                    <Mic className="h-3.5 w-3.5 animate-pulse text-red-400" />
-                    <span>Listening... {micAudioLevel > 0.05 ? '(Voice detected)' : '(Speak now)'}</span>
-                  </span>
-                ) : isThinking ? (
-                  <span className="flex items-center gap-1.5 text-blue-400 font-semibold animate-pulse">
-                    <HeartPulse className="h-3.5 w-3.5 animate-bounce" /> Clinical Triage Brain thinking...
-                  </span>
-                ) : (
-                  <span className="text-slate-400 flex items-center gap-1">
-                    <Radio className="h-3 w-3" /> Standby
-                  </span>
-                )}
+            <div className="border-t border-slate-800 bg-slate-900/80 px-4 py-2 text-xs">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  {isSpeaking ? (
+                    <span className="flex items-center gap-1.5 text-emerald-400 font-semibold animate-pulse">
+                      <Volume2 className="h-3.5 w-3.5" /> Speaking (Tap mic to interrupt)
+                    </span>
+                  ) : isTranscribing ? (
+                    <span className="flex items-center gap-1.5 text-sky-400 font-semibold animate-pulse">
+                      <Sparkles className="h-3.5 w-3.5 animate-spin" /> Transcribing with Sarvam AI...
+                    </span>
+                  ) : isListening ? (
+                    <span className="flex items-center gap-1.5 text-amber-400 font-semibold">
+                      <Mic className="h-3.5 w-3.5 animate-pulse text-red-400" />
+                      <span>Listening... {micAudioLevel > 0.05 ? '(Voice detected)' : '(Speak now)'}</span>
+                    </span>
+                  ) : isThinking ? (
+                    <span className="flex items-center gap-1.5 text-blue-400 font-semibold animate-pulse">
+                      <HeartPulse className="h-3.5 w-3.5 animate-bounce" /> Streaming response...
+                    </span>
+                  ) : (
+                    <span className="text-slate-400 flex items-center gap-1">
+                      <Radio className="h-3 w-3" /> Standby
+                    </span>
+                  )}
+                </div>
+                <button
+                  onClick={endCall}
+                  className="flex items-center gap-1 rounded-lg bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 px-2.5 py-1 text-[11px] font-bold text-red-300 transition-colors"
+                >
+                  <PhoneOff className="h-3 w-3" /> End Call
+                </button>
               </div>
-              <button
-                onClick={endCall}
-                className="flex items-center gap-1 rounded-lg bg-red-600/20 hover:bg-red-600/30 border border-red-500/40 px-2.5 py-1 text-[11px] font-bold text-red-300 transition-colors"
-              >
-                <PhoneOff className="h-3 w-3" /> End Call
-              </button>
+              {turnMetrics && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-400 font-mono">
+                  {turnMetrics.sttMs !== undefined && <span>STT {turnMetrics.sttMs}ms</span>}
+                  {turnMetrics.llmTtftMs !== undefined && <span>TTFT {turnMetrics.llmTtftMs}ms</span>}
+                  {turnMetrics.ttsTtfaMs !== undefined && <span>TTFA {turnMetrics.ttsTtfaMs}ms</span>}
+                  {turnMetrics.totalMs !== undefined && <span>Total {turnMetrics.totalMs}ms</span>}
+                  {turnMetrics.modelUsed && (
+                    <span className="text-slate-500 truncate max-w-[140px]">• {turnMetrics.modelUsed}</span>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
