@@ -31,6 +31,7 @@ export class SpeechRecorder {
   private isRunning = false;
   private isMediaRecorderMode = false;
   private hasSpoken = false;
+  private speechFrameCount = 0;
   private silenceTimer: NodeJS.Timeout | null = null;
   private speechStartTime = 0;
   private languageCode: string = "auto";
@@ -140,6 +141,7 @@ export class SpeechRecorder {
       this.audioStream = stream;
       this.audioChunks = [];
       this.hasSpoken = false;
+      this.speechFrameCount = 0;
       this.speechStartTime = Date.now();
 
       // Audio analysis for Voice Activity Detection (VAD)
@@ -215,11 +217,14 @@ export class SpeechRecorder {
       this.callbacks.onAudioLevel?.(normalized);
 
       // Voice Activity Detection (VAD)
-      const SPEECH_THRESHOLD = 0.12;
-      const SILENCE_WAIT_MS = 1400; // wait 1.4s of silence after speech
+      const SPEECH_THRESHOLD = 0.08;
+      const SILENCE_WAIT_MS = 1200; // wait 1.2s of silence after speech
 
       if (normalized > SPEECH_THRESHOLD) {
-        this.hasSpoken = true;
+        this.speechFrameCount += 1;
+        if (this.speechFrameCount >= 2) {
+          this.hasSpoken = true;
+        }
         if (this.silenceTimer) {
           clearTimeout(this.silenceTimer);
           this.silenceTimer = null;
@@ -263,8 +268,8 @@ export class SpeechRecorder {
     const audioBlob = new Blob(this.audioChunks, { type: mimeType });
     this.audioChunks = [];
 
-    // Ensure we don't send empty 0-byte blobs
-    if (audioBlob.size < 500) {
+    // Ensure we don't send empty or sub-second noise blobs
+    if (audioBlob.size < 1500) {
       this.callbacks.onTranscribingChange?.(false);
       // Restart recording for next utterance
       if (this.isRunning) {
@@ -309,6 +314,7 @@ export class SpeechRecorder {
     this.isRunning = false;
     this.isMediaRecorderMode = false;
     this.hasSpoken = false;
+    this.speechFrameCount = 0;
 
     if (this.silenceTimer) {
       clearTimeout(this.silenceTimer);

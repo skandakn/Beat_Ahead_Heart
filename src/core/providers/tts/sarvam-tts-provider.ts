@@ -1,4 +1,5 @@
 import { TextToSpeechProvider, TTSAudioFormat } from '../../types/providers';
+import { detectLanguageCodeFromText, isSarvamSupportedLanguage } from '../../utils/language-detect';
 
 export interface SarvamTTSConfig {
   apiKey?: string;
@@ -46,10 +47,22 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
     const codec =
       container === 'mulaw' ? 'mulaw' : container === 'pcm' ? 'linear16' : container === 'wav' ? 'wav' : 'mp3';
 
-    const targetLanguage =
+    const requestedLang =
       options?.languageCode && options.languageCode !== 'auto' && options.languageCode !== 'unknown'
         ? options.languageCode
-        : this.languageCode;
+        : undefined;
+
+    // If a non-Sarvam language (e.g. Spanish/French/Arabic/Japanese) was requested/detected, skip Sarvam TTS so browser SpeechSynthesis handles it natively
+    if (requestedLang && !isSarvamSupportedLanguage(requestedLang)) {
+      return Buffer.alloc(0);
+    }
+
+    const inferredFromText = detectLanguageCodeFromText(text);
+    if (inferredFromText && !isSarvamSupportedLanguage(inferredFromText)) {
+      return Buffer.alloc(0);
+    }
+
+    const targetLanguage = inferredFromText || requestedLang || this.languageCode;
 
     const requestBody: Record<string, unknown> = {
       text: text.slice(0, 2500),

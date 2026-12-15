@@ -7,6 +7,7 @@ export async function POST(request: Request) {
     let action = 'utterance';
     let callerId = 'Patient';
     let languageCode: string | undefined;
+    let history: Array<{ role: 'user' | 'assistant'; content: string }> | undefined;
 
     try {
       const body = await request.json().catch(() => ({}));
@@ -16,6 +17,9 @@ export async function POST(request: Request) {
       if (body.callerId) callerId = body.callerId;
       if (typeof body.languageCode === 'string' && body.languageCode.trim()) {
         languageCode = body.languageCode.trim();
+      }
+      if (Array.isArray(body.history)) {
+        history = body.history;
       }
 
     const voiceAgent = getDefaultVoiceAgent();
@@ -64,17 +68,18 @@ export async function POST(request: Request) {
       });
     }
 
-    const utterancePromise = voiceAgent.handleCallerUtterance(callId, message, languageCode);
+    const utterancePromise = voiceAgent.handleCallerUtterance(callId, message, languageCode, history);
     const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Voice turn timeout safeguard')), 7500)
+      setTimeout(() => reject(new Error('Voice turn timeout safeguard')), 15000)
     );
-    const { responseText, audioBuffer, liveStructuredData, toolExecutions } =
+    const { responseText, audioBuffer, detectedLanguage, liveStructuredData, toolExecutions } =
       await Promise.race([utterancePromise, timeoutPromise]);
 
     return NextResponse.json({
       success: true,
       callId,
       responseText,
+      detectedLanguage,
       audioBase64: audioBuffer && audioBuffer.length > 0 ? audioBuffer.toString('base64') : null,
       structuredData: liveStructuredData,
       toolExecutions,

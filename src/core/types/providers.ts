@@ -31,7 +31,7 @@ export interface SpeechToTextProvider {
   name: string;
   transcribeAudioChunk(
     audioBuffer: Buffer,
-    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number; languageCode?: string }
+    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm' | 'mp4' | 'ogg'; sampleRate: number; languageCode?: string }
   ): Promise<STTTranscriptionResult>;
 }
 

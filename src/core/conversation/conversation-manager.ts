@@ -2,6 +2,7 @@ import { LLMProvider, LLMMessage } from '../types/providers';
 import { ToolRegistry } from '../tools/tool-registry';
 import { TranscriptItem } from '../types/transcript';
 import { CallSession } from '../types/session';
+import { getLanguageDisplayName } from '../utils/language-detect';
 
 export interface ConversationManagerConfig {
   llmProvider: LLMProvider;
@@ -37,6 +38,17 @@ export class ConversationManager {
   public setLanguage(language: string): void {
     if (language && language.trim().length > 0) {
       this.language = language.trim();
+    }
+  }
+
+  public seedHistory(history: Array<{ role: 'user' | 'assistant'; content: string }>): void {
+    if (!Array.isArray(history) || history.length === 0) return;
+    const valid = history
+      .filter((h) => (h.role === 'user' || h.role === 'assistant') && typeof h.content === 'string' && h.content.trim().length > 0)
+      .slice(-this.maxHistoryTurns * 2)
+      .map((h) => ({ role: h.role as 'user' | 'assistant', content: h.content.trim() }));
+    if (valid.length > 0) {
+      this.messages = valid;
     }
   }
 
@@ -100,6 +112,12 @@ export class ConversationManager {
     });
     const currentYear = new Date().getFullYear();
 
+    const preferredLangName = getLanguageDisplayName(this.language);
+    const languageRule =
+      preferredLangName && this.language !== 'auto' && this.language !== 'unknown'
+        ? `Reply in ${preferredLangName} (${this.language}) unless the user explicitly wrote or spoke in a different language, in which case match the user's language.`
+        : `Automatically detect the language of the user's latest message (English, Hindi, Kannada, Tamil, Telugu, Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, Spanish, French, etc.) and reply in that EXACT same language and script. Never ask the user to switch to English.`;
+
     // Build rich system instruction
     const fullSystemInstruction = `
 ${this.systemPrompt}
@@ -107,18 +125,17 @@ ${this.systemPrompt}
 REAL-TIME CALENDAR CONTEXT:
 - Today's Date: ${currentDateStr}
 - Current Year: ${currentYear}
-- When asked about dates, festivals, or holidays for "this year" or "today", always base your answers on the current year ${currentYear}. For example, for 2026, Ganesh Chaturthi begins on September 14, 2026.
 
 BUSINESS / DOMAIN CONTEXT:
 ${this.businessContext || 'No additional domain context provided.'}
 
 SPOKEN VOICE CONVERSATION RULES:
 1. You are a general-purpose multilingual AI assistant and BeatAhead 24/7 cardiac support companion.
-2. Always detect and reply in the EXACT same language the user speaks or writes (supporting English, Hindi, Kannada, Tamil, Telugu, Malayalam, Bengali, Marathi, Gujarati, Punjabi, Odia, and any other language). Never ask the user to switch to English. If a language preference (${this.language}) is set and the user input is ambiguous, use ${this.language}.
-3. Keep responses VERY CONCISE: 1 to 3 short sentences.
-4. Speak naturally as a warm, helpful assistant. Answer general questions, wellness/ISI queries, and everyday topics directly; if cardiac symptoms or red flags are mentioned, immediately prioritize cardiac triage and first-aid guidance.
-5. Do NOT output markdown, bullet points, asterisks, or formatting symbols since your text is read aloud by TTS.
-6. If executing a tool is helpful to answer the caller's request, call the tool.
+2. ${languageRule}
+3. Keep responses concise, accurate, and conversational (1 to 2 clear sentences, ~35 words max, so voice synthesis is fast).
+4. Answer general questions, everyday knowledge, science/daily life, wellness/fitness/nutrition, and BeatAhead / Ischemic Stress Index (ISI) questions directly without calling tools.
+5. Only invoke cardiac emergency tools if the user describes actual cardiac symptoms or asks to dispatch/schedule/fetch ISI data.
+6. Do NOT output markdown, bullet points, asterisks, or formatting symbols since your text is read aloud by TTS.
 `.trim();
 
     try {
@@ -172,7 +189,16 @@ SPOKEN VOICE CONVERSATION RULES:
         });
       }
 
-      const responseText = llmResponse.text || 'I understand. How else can I assist you?';
+      // If model finished with empty text (e.g. tool call only), force one text-only synthesis turn
+      if (!llmResponse.text || llmResponse.text.trim().length === 0) {
+        llmResponse = await this.llmProvider.generateResponse({
+          messages: this.messages,
+          systemInstruction: fullSystemInstruction,
+          temperature: 0.5,
+        });
+      }
+
+      const responseText = llmResponse.text?.trim() || 'I understand. How else can I assist you?';
 
       // Save assistant response to conversation history
       this.messages.push({

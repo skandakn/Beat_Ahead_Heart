@@ -71,6 +71,7 @@ export interface PlayAudioOptions {
   onError?: (error: any) => void;
   onStarted?: () => void;
   fallbackText?: string;
+  languageCode?: string;
 }
 
 /**
@@ -119,11 +120,17 @@ export function playVoiceAudio(
         onEnded: options.onEnded,
         onError: options.onError,
         onStarted: options.onStarted,
+        languageCode: options.languageCode,
       });
     } else {
       options.onError?.(new Error("Audio playback failed and no fallback text provided"));
     }
   };
+
+  if (!base64Audio || base64Audio.trim().length === 0) {
+    handleFallback();
+    return stopAll;
+  }
 
   // Attempt 1: Web Audio API (Immune to transient gesture expiry if unlocked)
   try {
@@ -235,9 +242,17 @@ export function speakTextFallback(
   utterance.rate = 1.0;
   utterance.pitch = 1.0;
   utterance.volume = 1.0;
+  const targetLang =
+    options.languageCode && options.languageCode !== "auto" && options.languageCode !== "unknown"
+      ? options.languageCode
+      : "en-IN";
+  utterance.lang = targetLang;
+  const langPrefix = targetLang.split("-")[0].toLowerCase();
 
   const voices = window.speechSynthesis.getVoices();
   const preferredVoice =
+    voices.find((v) => v.lang.toLowerCase() === targetLang.toLowerCase()) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
     voices.find(
       (v) =>
         v.lang.startsWith("en") &&
@@ -245,7 +260,8 @@ export function speakTextFallback(
           v.name.includes("Natural") ||
           v.name.includes("Samantha") ||
           v.name.includes("Female"))
-    ) || voices.find((v) => v.lang.startsWith("en"));
+    ) ||
+    voices.find((v) => v.lang.startsWith("en"));
 
   if (preferredVoice) {
     utterance.voice = preferredVoice;

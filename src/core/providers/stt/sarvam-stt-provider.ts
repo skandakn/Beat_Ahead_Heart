@@ -19,14 +19,15 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
   constructor(config?: SarvamSTTConfig) {
     this.apiKey = config?.apiKey || process.env.SARVAM_API_KEY || '';
     this.model = config?.model || process.env.SARVAM_STT_MODEL || 'saaras:v4';
-    this.languageCode = config?.languageCode || process.env.SARVAM_LANGUAGE_CODE || 'unknown';
+    // Always default STT to 'unknown' so Sarvam auto-detects across all languages
+    this.languageCode = config?.languageCode || 'unknown';
     this.mode = config?.mode || 'transcribe';
     this.baseUrl = config?.baseUrl || 'https://api.sarvam.ai/speech-to-text';
   }
 
   public async transcribeAudioChunk(
     audioBuffer: Buffer,
-    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm'; sampleRate: number; languageCode?: string }
+    format: { encoding: 'pcm' | 'mulaw' | 'mp3' | 'wav' | 'webm' | 'mp4' | 'ogg'; sampleRate: number; languageCode?: string }
   ): Promise<STTTranscriptionResult> {
     if (!this.apiKey) {
       throw new Error('Sarvam API Key is not configured. Set SARVAM_API_KEY in environment variables.');
@@ -37,17 +38,29 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
     }
 
     const startTime = Date.now();
-    const payloadBuffer =
-      format.encoding === 'wav' || format.encoding === 'webm' || format.encoding === 'mp3'
-        ? audioBuffer
-        : this.wrapPcmInWav(audioBuffer, format.sampleRate);
+    const isNativeContainer =
+      format.encoding === 'wav' ||
+      format.encoding === 'webm' ||
+      format.encoding === 'mp3' ||
+      format.encoding === 'mp4' ||
+      format.encoding === 'ogg';
 
-    const ext = format.encoding === 'webm' ? 'webm' : format.encoding === 'mp3' ? 'mp3' : 'wav';
-    const mimeType =
-      format.encoding === 'webm' ? 'audio/webm' : format.encoding === 'mp3' ? 'audio/mpeg' : 'audio/wav';
+    const payloadBuffer = isNativeContainer ? audioBuffer : this.wrapPcmInWav(audioBuffer, format.sampleRate);
+
+    const ext = isNativeContainer ? format.encoding : 'wav';
+    const mimeMap: Record<string, string> = {
+      webm: 'audio/webm',
+      mp3: 'audio/mpeg',
+      mp4: 'audio/mp4',
+      ogg: 'audio/ogg',
+      wav: 'audio/wav',
+    };
+    const mimeType = mimeMap[ext] || 'audio/wav';
 
     const requestedLang =
-      format.languageCode && format.languageCode !== 'auto' ? format.languageCode : this.languageCode;
+      format.languageCode && format.languageCode !== 'auto' && format.languageCode !== 'unknown'
+        ? format.languageCode
+        : this.languageCode;
 
     const formData = new FormData();
     formData.append('file', new Blob([new Uint8Array(payloadBuffer)], { type: mimeType }), `audio_${Date.now()}.${ext}`);

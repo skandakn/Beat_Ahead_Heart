@@ -32,29 +32,51 @@ export class GeminiProvider implements LLMProvider {
   }
 
   /**
-   * Executes a Gemini API request with automatic model pool rotation and fast fallback.
+   * Executes a Gemini API request with automatic model pool rotation and Sarvam chat fallback.
    */
   private async executeWithRetryAndFallback(requestBody: any): Promise<any> {
+    const deprecated = new Set(['gemini-2.5-flash', 'gemini-2.0-flash']);
+    const preferredConfigured = this.model && !deprecated.has(this.model) ? this.model : undefined;
     const modelPool = [
       'gemini-3.1-flash-lite',
-      this.model,
-      'gemini-flash-latest',
-    ].filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
+      'gemini-3-flash-preview',
+      preferredConfigured,
+    ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
     let lastError: any = null;
 
     for (const model of modelPool) {
       const endpoint = `${this.baseUrl}/models/${model}:generateContent?key=${this.apiKey}`;
       try {
+        const modelBody =
+          model.includes('gemini-3') && !model.includes('flash-lite') && requestBody.generationConfig
+            ? {
+                ...requestBody,
+                generationConfig: {
+                  ...requestBody.generationConfig,
+                  thinkingConfig: { thinkingLevel: 'minimal' },
+                },
+              }
+            : requestBody;
+
         const response = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(requestBody),
-          signal: AbortSignal.timeout(3500),
+          body: JSON.stringify(modelBody),
+          signal: AbortSignal.timeout(4500),
         });
 
         if (response.ok) {
-          return await response.json();
+          const parsed = await response.json();
+          const parts = parsed?.candidates?.[0]?.content?.parts || [];
+          const hasUsefulOutput = parts.some(
+            (p: any) => (typeof p.text === 'string' && p.text.trim().length > 0) || Boolean(p.functionCall)
+          );
+          if (hasUsefulOutput) {
+            return parsed;
+          }
+          lastError = new Error(`Model ${model} returned empty candidate parts`);
+          continue;
         }
 
         const errText = await response.text();
@@ -77,27 +99,66 @@ export class GeminiProvider implements LLMProvider {
         throw new Error(`Gemini API error (${response.status}): ${errText}`);
       } catch (err: any) {
         lastError = err;
-        if (err.message?.includes('Rate limit') || err.message?.includes('429') || err.message?.includes('404') || err.name === 'TimeoutError') {
+        if (
+          err.message?.includes('Rate limit') ||
+          err.message?.includes('429') ||
+          err.message?.includes('404') ||
+          err.message?.includes('empty candidate') ||
+          err.name === 'TimeoutError'
+        ) {
           continue;
         }
         throw err;
       }
     }
 
-    // Graceful fallback response immediately without waiting
-    return {
-      candidates: [
-        {
-          content: {
-            parts: [
-              {
-                text: 'Based on your personal cardiovascular health profile, I recommend maintaining consistent physical movement, heart-healthy hydration, and a balanced diet. What specific goal would you like to focus on next?',
-              },
-            ],
-          },
-        },
-      ],
-    };
+    // Fallback to Sarvam Chat Completions if SARVAM_API_KEY is available
+    const sarvamKey = process.env.SARVAM_API_KEY;
+    if (sarvamKey && requestBody?.contents) {
+      const systemText = requestBody.systemInstruction?.parts?.[0]?.text || '';
+      const sarvamMessages: Array<{ role: string; content: string }> = [];
+      if (systemText) {
+        sarvamMessages.push({ role: 'system', content: systemText });
+      }
+      for (const c of requestBody.contents) {
+        const text = (c.parts || []).map((p: any) => p.text || '').join(' ').trim();
+        if (text) {
+          sarvamMessages.push({ role: c.role === 'model' ? 'assistant' : 'user', content: text });
+        }
+      }
+      for (const [sarvamModel, maxTokens] of [
+        ['sarvam-105b-conversations', 450],
+        ['sarvam-105b', 1024],
+      ] as const) {
+        try {
+          const sarvamRes = await fetch('https://api.sarvam.ai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'api-subscription-key': sarvamKey,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              model: sarvamModel,
+              messages: sarvamMessages,
+              max_tokens: maxTokens,
+              temperature: 0.5,
+            }),
+            signal: AbortSignal.timeout(5500),
+          });
+          if (sarvamRes.ok) {
+            const sJson = (await sarvamRes.json()) as any;
+            const reply = sJson.choices?.[0]?.message?.content?.trim();
+            if (reply) {
+              return {
+                candidates: [{ content: { parts: [{ text: reply }] } }],
+              };
+            }
+          }
+        } catch {}
+      }
+    }
+
+    throw lastError || new Error('All LLM models unavailable');
   }
 
   /**
@@ -146,7 +207,7 @@ export class GeminiProvider implements LLMProvider {
       contents,
       generationConfig: {
         temperature: options.temperature !== undefined ? options.temperature : 0.6,
-        maxOutputTokens: options.maxTokens || 250,
+        maxOutputTokens: options.maxTokens || 512,
       },
     };
 
@@ -478,23 +539,13 @@ Output a valid JSON object matching:
 `;
 
     try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            responseMimeType: 'application/json',
-            temperature: 0.2,
-          },
-        }),
+      const jsonResp = await this.executeWithRetryAndFallback({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.2,
+        },
       });
-
-      if (!response.ok) {
-        throw new Error(`Gemini summary API failed: ${response.status}`);
-      }
-
-      const jsonResp = await response.json();
       const rawText = jsonResp.candidates?.[0]?.content?.parts?.[0]?.text;
       const parsed = JSON.parse(rawText);
 

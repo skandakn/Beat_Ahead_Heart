@@ -30,10 +30,12 @@ import { ReconciliationEngine } from '../extraction/reconciliation-engine';
 import { SummaryGenerator } from '../summary/summary-generator';
 import { ConversationManager } from '../conversation/conversation-manager';
 import { SessionManager } from './session-manager';
+import { detectLanguageCodeFromText, resolveOutputLanguageCode } from '../utils/language-detect';
 
 export interface CallerTurnOutput {
   responseText: string;
   audioBuffer?: Buffer;
+  detectedLanguage?: string;
   liveStructuredData: ExtractedDataState;
   escalation?: EscalationResult;
   toolExecutions: any[];
@@ -182,7 +184,8 @@ export class VoiceAgent {
   public async handleCallerUtterance(
     callId: string,
     callerText: string,
-    languageCode?: string
+    languageCode?: string,
+    history?: Array<{ role: 'user' | 'assistant'; content: string }>
   ): Promise<CallerTurnOutput> {
     const session = this.sessionManager.getSession(callId);
     if (!session) {
@@ -238,6 +241,11 @@ export class VoiceAgent {
     }
     extractor.enqueueUtterance(trimmedText);
 
+    const inferredInputLang =
+      languageCode && languageCode !== 'auto' && languageCode !== 'unknown'
+        ? languageCode
+        : detectLanguageCodeFromText(trimmedText);
+
     let conversation = this.activeConversations.get(callId);
     if (!conversation) {
       conversation = new ConversationManager({
@@ -246,17 +254,24 @@ export class VoiceAgent {
         systemPrompt: this.config.systemPrompt,
         businessContext: this.config.businessContext,
         greeting: this.config.greeting,
-        language: languageCode && languageCode !== 'auto' ? languageCode : this.config.language || 'en',
+        language: inferredInputLang || 'auto',
       });
       conversation.initialize();
+      if (history && history.length > 0) {
+        conversation.seedHistory(history);
+      }
       this.activeConversations.set(callId, conversation);
-    } else if (languageCode && languageCode !== 'auto') {
-      conversation.setLanguage(languageCode);
+    } else if (inferredInputLang) {
+      conversation.setLanguage(inferredInputLang);
+    } else {
+      conversation.setLanguage('auto');
     }
 
     // Process conversational reply promptly without blocking on slow background extraction
     const conversationResult = await conversation.processCallerUtterance(trimmedText, session);
     const { responseText, toolExecutions } = conversationResult;
+
+    const resolvedLanguage = resolveOutputLanguageCode(responseText, inferredInputLang);
 
     // Add assistant item to transcript
     const assistantItem: TranscriptItem = {
@@ -268,7 +283,7 @@ export class VoiceAgent {
     };
     this.sessionManager.addTranscriptItem(callId, assistantItem);
 
-    // 5. Synthesize speech with tight 2.5s safeguard timeout
+    // 5. Synthesize speech with 7.5s safeguard timeout
     let audioBuffer: Buffer | undefined;
     try {
       const ttsPromise = this.ttsProvider.synthesizeSpeech(responseText, {
@@ -276,12 +291,12 @@ export class VoiceAgent {
         model: this.config.ttsModel,
         format: session.mode === 'phone' ? { container: 'mulaw', sampleRate: 8000 } : { container: 'mp3', sampleRate: 44100 },
         latencyOptimized: true,
-        languageCode: languageCode && languageCode !== 'auto' ? languageCode : undefined,
+        languageCode: resolvedLanguage,
       });
 
       audioBuffer = await Promise.race([
         ttsPromise,
-        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 4000)),
+        new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 7500)),
       ]);
     } catch (e: any) {
       if (process.env.DEBUG_LOGGING === 'true') {
@@ -298,6 +313,7 @@ export class VoiceAgent {
     return {
       responseText,
       audioBuffer,
+      detectedLanguage: resolvedLanguage,
       liveStructuredData,
       escalation: escalationResult,
       toolExecutions,

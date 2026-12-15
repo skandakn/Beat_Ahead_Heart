@@ -29,6 +29,23 @@ import { cn } from '@/lib/utils';
 import { unlockAudioContext, playVoiceAudio } from '@/lib/voice/audio-player';
 import { SpeechRecorder } from '@/lib/voice/speech-recorder';
 
+const HELPLINE_LANGUAGES = [
+  { code: 'auto', label: 'Auto (All Languages)' },
+  { code: 'en-IN', label: 'English' },
+  { code: 'hi-IN', label: 'हिन्दी (Hindi)' },
+  { code: 'kn-IN', label: 'ಕನ್ನಡ (Kannada)' },
+  { code: 'ta-IN', label: 'தமிழ் (Tamil)' },
+  { code: 'te-IN', label: 'తెలుగు (Telugu)' },
+  { code: 'ml-IN', label: 'മലയാളം (Malayalam)' },
+  { code: 'bn-IN', label: 'বাংলা (Bengali)' },
+  { code: 'mr-IN', label: 'मराठी (Marathi)' },
+  { code: 'gu-IN', label: 'ગુજરાતી (Gujarati)' },
+  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (Punjabi)' },
+  { code: 'od-IN', label: 'ଓଡ଼ିଆ (Odia)' },
+  { code: 'es-ES', label: 'Español (Spanish)' },
+  { code: 'fr-FR', label: 'Français (French)' },
+];
+
 export default function HelplinePage() {
   const [isConnected, setIsConnected] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -36,6 +53,8 @@ export default function HelplinePage() {
   const [isThinking, setIsThinking] = useState(false);
   const [callId, setCallId] = useState('');
   const [callDuration, setCallDuration] = useState(0);
+  const [languageCode, setLanguageCode] = useState('auto');
+  const languageCodeRef = useRef('auto');
   const [transcripts, setTranscripts] = useState<
     { speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
   >([]);
@@ -71,7 +90,11 @@ export default function HelplinePage() {
     setIsSpeaking(false);
   };
 
-  const playAssistantAudio = (audioBase64: string | null | undefined, text: string) => {
+  const playAssistantAudio = (
+    audioBase64: string | null | undefined,
+    text: string,
+    langCode?: string
+  ) => {
     stopCurrentAudio();
     unlockAudioContext();
 
@@ -81,6 +104,7 @@ export default function HelplinePage() {
 
     const cancel = playVoiceAudio(audioBase64 || '', {
       fallbackText: text,
+      languageCode: langCode || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined),
       onStarted: () => {
         isPlayingRef.current = true;
         setIsSpeaking(true);
@@ -118,7 +142,7 @@ export default function HelplinePage() {
       setCallId(newCallId);
       setIsConnected(true);
 
-      const DEFAULT_GREETING = "Hello, this is the BeatAhead Cardiac Care Helpline. I'm here with you. Are you or someone near you experiencing chest discomfort, breathlessness, or unusual heart symptoms?";
+      const DEFAULT_GREETING = "Hello! I'm the BeatAhead 24/7 AI Assistant. Ask me anything or describe any symptoms in any language.";
 
       setTranscripts([
         {
@@ -132,8 +156,9 @@ export default function HelplinePage() {
 
       if (!speechRecorderRef.current) {
         speechRecorderRef.current = new SpeechRecorder({
-          onTranscript: (userText) => {
-            handleSendUtterance(userText, newCallId);
+          languageCode: languageCodeRef.current,
+          onTranscript: (userText, detectedLang) => {
+            handleSendUtterance(userText, newCallId, detectedLang);
           },
           onListeningChange: (listening) => {
             setIsListening(listening);
@@ -174,7 +199,7 @@ export default function HelplinePage() {
     setIsSpeaking(false);
   };
 
-  const handleSendUtterance = async (text: string, currentCallId = callId) => {
+  const handleSendUtterance = async (text: string, currentCallId = callId, detectedLang?: string) => {
     if (!text.trim()) return;
     const clean = text.trim();
 
@@ -186,9 +211,17 @@ export default function HelplinePage() {
     }
 
     const textToSend = echoCheck.isPartialEcho ? echoCheck.cleanedText : clean;
-    if (!textToSend || textToSend.length < 2) return;
+    if (!textToSend || textToSend.length < 1) return;
 
     stopCurrentAudio();
+
+    const historyPayload = transcripts
+      .filter((item) => item.speaker === 'patient' || item.speaker === 'assistant')
+      .slice(-6)
+      .map((item) => ({
+        role: item.speaker === 'patient' ? ('user' as const) : ('assistant' as const),
+        content: item.text,
+      }));
 
     // 0ms instant client-side deterministic symptom extraction
     const instant = extractCardiacFindings(textToSend, extractedData);
@@ -208,6 +241,9 @@ export default function HelplinePage() {
     setIsThinking(true);
 
     try {
+      const activeLang =
+        detectedLang || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined);
+
       const res = await fetch('/api/voice/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -215,6 +251,8 @@ export default function HelplinePage() {
           action: 'utterance',
           callId: currentCallId,
           message: textToSend,
+          languageCode: activeLang,
+          history: historyPayload,
         }),
       });
 
@@ -235,7 +273,7 @@ export default function HelplinePage() {
           },
         ]);
 
-        playAssistantAudio(data.audioBase64, data.responseText);
+        playAssistantAudio(data.audioBase64, data.responseText, data.detectedLanguage || activeLang);
 
         if (data.structuredData) {
           setExtractedData(data.structuredData);
@@ -271,7 +309,24 @@ export default function HelplinePage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            value={languageCode}
+            onChange={(e) => {
+              const next = e.target.value;
+              setLanguageCode(next);
+              languageCodeRef.current = next;
+              speechRecorderRef.current?.setLanguageCode(next);
+            }}
+            title="Select language"
+            className="rounded-xl border border-slate-800 bg-slate-900 px-3 py-2 text-xs font-medium text-slate-200 focus:border-red-500 focus:outline-none"
+          >
+            {HELPLINE_LANGUAGES.map((lang) => (
+              <option key={lang.code} value={lang.code}>
+                {lang.label}
+              </option>
+            ))}
+          </select>
           <Link
             href="/calls"
             className="flex items-center gap-2 rounded-xl border border-slate-800 bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white transition-all shadow-sm"

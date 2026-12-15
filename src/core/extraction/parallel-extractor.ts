@@ -1,6 +1,7 @@
 import { ExtractionSchema, ExtractedDataState } from '../types/schema';
 import { LLMProvider } from '../types/providers';
 import { SchemaValidator } from './schema-validator';
+import { extractCardiacFindings } from './deterministic-extractor';
 
 export type ExtractionUpdateListener = (state: ExtractedDataState, delta: Record<string, any>) => void;
 
@@ -61,10 +62,19 @@ export class ParallelExtractor {
     const trimmed = utterance.trim();
     const normalized = trimmed.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim();
 
-    // Skip extraction API calls for trivial pleasantries with zero data content
-    if (ParallelExtractor.PLEASANTRIES.has(normalized) || normalized.split(' ').length < 2) {
+    // Skip extraction API calls for trivial pleasantries or non-clinical general questions
+    const hasClinicalKeywords =
+      /(chest|pain|heart|cardiac|breath|sweat|dizz|palpitation|isi|ischemic|aspirin|ambulance|emergency|doctor|hospital|pressure|arm|jaw|nausea|syncope|bpm|ecg|spo2|दर्द|सीने|सांस|दिल|पसीना|चक्कर|ಎದೆ|ಹೃದಯ|ಉಸಿರಾಟ|తల|గుండె|ನೆஞ்சு|மார்பு)/i.test(
+        trimmed
+      ) || Object.keys(extractCardiacFindings(trimmed)).length > 0;
+
+    if (
+      ParallelExtractor.PLEASANTRIES.has(normalized) ||
+      normalized.split(' ').length < 2 ||
+      !hasClinicalKeywords
+    ) {
       if (process.env.DEBUG_LOGGING === 'true') {
-        console.log(`[ParallelExtractor] Skipping extraction for pleasantry: "${trimmed}"`);
+        console.log(`[ParallelExtractor] Skipping extraction for non-clinical turn: "${trimmed}"`);
       }
       return;
     }

@@ -50,6 +50,10 @@ const VOICE_LANGUAGES = [
   { code: 'bn-IN', label: 'বাংলা (Bengali)' },
   { code: 'mr-IN', label: 'मराठी (Marathi)' },
   { code: 'gu-IN', label: 'ગુજરાતી (Gujarati)' },
+  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (Punjabi)' },
+  { code: 'od-IN', label: 'ଓଡ଼ିଆ (Odia)' },
+  { code: 'es-ES', label: 'Español (Spanish)' },
+  { code: 'fr-FR', label: 'Français (French)' },
 ];
 
 export function CardiacVoiceWidget() {
@@ -70,6 +74,10 @@ export function CardiacVoiceWidget() {
   const [transcripts, setTranscripts] = useState<
     { speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
   >([]);
+  const transcriptsRef = useRef<{ speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]>([]);
+  useEffect(() => {
+    transcriptsRef.current = transcripts;
+  }, [transcripts]);
   const [extractedData, setExtractedData] = useState<Record<string, SymptomState>>({});
   const [statusMessage, setStatusMessage] = useState('24/7 Multilingual AI Assistant');
   const [languageCode, setLanguageCode] = useState<string>('auto');
@@ -142,7 +150,7 @@ export function CardiacVoiceWidget() {
   }, [stopCurrentAudio]);
 
   const playAssistantAudio = useCallback(
-    (audioBase64: string | null | undefined, text: string) => {
+    (audioBase64: string | null | undefined, text: string, langCode?: string) => {
       stopCurrentAudio();
       unlockAudioContext();
 
@@ -153,6 +161,7 @@ export function CardiacVoiceWidget() {
 
       const cancel = playVoiceAudio(audioBase64 || '', {
         fallbackText: text,
+        languageCode: langCode || (languageCodeRef.current !== 'auto' ? languageCodeRef.current : undefined),
         onStarted: () => {
           isPlayingRef.current = true;
           setIsSpeaking(true);
@@ -201,11 +210,20 @@ export function CardiacVoiceWidget() {
       }
 
       const cleanText = echoCheck.isPartialEcho ? echoCheck.cleanedText : trimmed;
-      if (!cleanText || cleanText.length < 2) return;
+      if (!cleanText || cleanText.length < 1) return;
 
       // Stop any lingering audio immediately upon user speaking
       unlockAudioContext();
       stopCurrentAudio();
+
+      // Capture recent history for stateless serverless continuity
+      const historyPayload = transcriptsRef.current
+        .filter((item) => item.speaker === 'patient' || item.speaker === 'assistant')
+        .slice(-6)
+        .map((item) => ({
+          role: item.speaker === 'patient' ? ('user' as const) : ('assistant' as const),
+          content: item.text,
+        }));
 
       // 0ms instant client-side deterministic symptom extraction
       const instant = extractCardiacFindings(cleanText, extractedData);
@@ -243,6 +261,7 @@ export function CardiacVoiceWidget() {
             callId: activeCallId,
             message: cleanText,
             languageCode: activeLang,
+            history: historyPayload,
           }),
         });
 
@@ -266,7 +285,7 @@ export function CardiacVoiceWidget() {
             },
           ]);
 
-          playAssistantAudio(data.audioBase64, data.responseText);
+          playAssistantAudio(data.audioBase64, data.responseText, data.detectedLanguage || activeLang);
 
           if (data.structuredData) {
             setExtractedData((prev) => ({
@@ -401,8 +420,9 @@ export function CardiacVoiceWidget() {
       stopCurrentAudio();
       if (!speechRecorderRef.current) {
         speechRecorderRef.current = new SpeechRecorder({
-          onTranscript: (userText) => {
-            sendPatientUtterance(userText);
+          languageCode: languageCodeRef.current,
+          onTranscript: (userText, detectedLang) => {
+            sendPatientUtterance(userText, callIdRef.current, detectedLang);
           },
           onListeningChange: (listening) => {
             setIsListening(listening);
@@ -488,44 +508,27 @@ export function CardiacVoiceWidget() {
       {isOpen && (
         <div className="fixed inset-x-2 bottom-20 top-16 sm:top-auto sm:inset-x-auto sm:bottom-6 sm:right-6 z-50 flex sm:h-[620px] sm:w-[420px] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-2xl border border-red-500/30 bg-slate-950/95 text-slate-100 shadow-2xl shadow-red-950/50 backdrop-blur-xl transition-all">
           {/* Header */}
-          <div className="relative border-b border-slate-800 bg-gradient-to-r from-slate-900 via-red-950/40 to-slate-900 p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-red-600/20 border border-red-500/30 text-red-400">
+          <div className="relative border-b border-slate-800 bg-gradient-to-r from-slate-900 via-red-950/40 to-slate-900 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-red-600/20 border border-red-500/30 text-red-400">
                   <HeartPulse className="h-5 w-5 animate-pulse" />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-bold text-white">24/7 Beat Ahead Assistant</h2>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="truncate text-sm font-bold text-white">24/7 BeatAhead Assistant</h2>
                     {isConnected && (
-                      <span className="flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400 border border-emerald-500/20">
+                      <span className="flex shrink-0 items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-400 border border-emerald-500/20">
                         <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
                         {formatTime(callDuration)}
                       </span>
                     )}
                   </div>
-                  <p className="text-[11px] text-slate-400">Sarvam AI • Gemini • Multilingual</p>
+                  <p className="truncate text-[11px] text-slate-400">Sarvam AI • Gemini • Multilingual</p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={languageCode}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setLanguageCode(next);
-                    languageCodeRef.current = next;
-                    speechRecorderRef.current?.setLanguageCode(next);
-                  }}
-                  title="Select language"
-                  className="rounded-lg border border-slate-700 bg-slate-800/90 px-2 py-1 text-[10px] text-slate-200 focus:border-red-500 focus:outline-none"
-                >
-                  {VOICE_LANGUAGES.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.label}
-                    </option>
-                  ))}
-                </select>
+              <div className="flex shrink-0 items-center gap-1">
                 {/* Pause / Resume audio button — only visible while assistant is speaking */}
                 {isSpeaking && (
                   <button
@@ -547,11 +550,36 @@ export function CardiacVoiceWidget() {
                 </Link>
                 <button
                   onClick={() => setIsOpen(false)}
+                  aria-label="Close assistant"
                   className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
+            </div>
+
+            {/* Language Selector Row */}
+            <div className="mt-2.5 flex items-center justify-between gap-2">
+              <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                Voice &amp; Chat Language
+              </span>
+              <select
+                value={languageCode}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setLanguageCode(next);
+                  languageCodeRef.current = next;
+                  speechRecorderRef.current?.setLanguageCode(next);
+                }}
+                title="Select language"
+                className="max-w-[200px] rounded-lg border border-slate-700 bg-slate-800/90 px-2.5 py-1 text-[11px] text-slate-200 focus:border-red-500 focus:outline-none"
+              >
+                {VOICE_LANGUAGES.map((lang) => (
+                  <option key={lang.code} value={lang.code}>
+                    {lang.label}
+                  </option>
+                ))}
+              </select>
             </div>
 
             {/* Urgency Alert Bar if triggered */}
