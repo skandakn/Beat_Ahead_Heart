@@ -78,7 +78,7 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
 
     if (!response.ok) {
       const errText = await response.text();
-      if (response.status === 400 && errText.toLowerCase().includes('audio')) {
+      if (response.status === 400 && (errText.toLowerCase().includes('empty') || errText.toLowerCase().includes('too short') || errText.toLowerCase().includes('duration'))) {
         return { text: '', isFinal: false };
       }
       throw new Error(`Sarvam STT API returned ${response.status}: ${errText}`);

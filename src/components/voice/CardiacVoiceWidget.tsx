@@ -37,7 +37,7 @@ interface SymptomState {
 }
 
 const DEFAULT_CARDIAC_GREETING =
-  "Hello! I'm the BeatAhead 24/7 AI Assistant. Ask me anything or describe any symptoms in any language.";
+  "Hello! I'm BeatAhead AI. Speak or type in any language.";
 
 const VOICE_LANGUAGES = [
   { code: 'auto', label: 'Auto (All Languages)' },
@@ -429,6 +429,9 @@ export function CardiacVoiceWidget() {
           },
           onTranscribingChange: (transcribing) => {
             setIsTranscribing(transcribing);
+            if (transcribing) {
+              setStatusMessage('Transcribing speech with Sarvam AI...');
+            }
           },
           onError: (err) => {
             setMicError(err);
@@ -709,7 +712,7 @@ export function CardiacVoiceWidget() {
               <div className="flex items-center gap-2">
                 {isSpeaking ? (
                   <span className="flex items-center gap-1.5 text-emerald-400 font-semibold animate-pulse">
-                    <Volume2 className="h-3.5 w-3.5" /> Speaking (Voice Output Active)
+                    <Volume2 className="h-3.5 w-3.5" /> Speaking (Tap mic to speak)
                   </span>
                 ) : isTranscribing ? (
                   <span className="flex items-center gap-1.5 text-sky-400 font-semibold animate-pulse">

@@ -268,14 +268,15 @@ export function speakTextFallback(
   }
 
   const watchdogTimeout = setTimeout(() => {
-    if (!isCancelled && window.speechSynthesis.speaking) {
+    if (!isCancelled) {
       console.log("[AudioPlayer] SpeechSynthesis watchdog trigger");
       try {
         window.speechSynthesis.cancel();
       } catch {}
+      isCancelled = true;
       options.onEnded?.();
     }
-  }, Math.max(4000, text.length * 80));
+  }, Math.min(8000, Math.max(3500, text.length * 70)));
 
   utterance.onstart = () => {
     if (!isCancelled) {
