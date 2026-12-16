@@ -36,12 +36,18 @@ const server = http.createServer(async (req, res) => {
       service: 'AI Voice Helpline Realtime Voice Server',
       port: PORT,
       providers: {
+        sarvam: {
+          configured: Boolean(process.env.SARVAM_API_KEY),
+          sttModel: process.env.SARVAM_STT_MODEL || 'saaras:v4',
+          ttsModel: process.env.SARVAM_TTS_MODEL || 'bulbul:v3',
+        },
         gemini: {
           configured: Boolean(process.env.GEMINI_API_KEY),
-          model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
+          model: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
         },
         groqWhisper: {
           configured: Boolean(process.env.GROQ_API_KEY),
+          optional: true,
           model: process.env.GROQ_STT_MODEL || 'whisper-large-v3-turbo',
         },
         elevenLabs: {

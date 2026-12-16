@@ -17,6 +17,7 @@ import {
 
 import { GroqWhisperProvider } from '../providers/stt/groq-whisper-provider';
 import { SarvamSTTProvider } from '../providers/stt/sarvam-stt-provider';
+import { GeminiSTTProvider } from '../providers/stt/gemini-stt-provider';
 import { GeminiProvider } from '../providers/llm/gemini-provider';
 import { ElevenLabsProvider } from '../providers/tts/elevenlabs-provider';
 import { SarvamTTSProvider } from '../providers/tts/sarvam-tts-provider';
@@ -74,10 +75,14 @@ export class VoiceAgent {
   constructor(config: VoiceAgentConfig) {
     this.config = config;
 
-    // Initialize or inject providers (prefer Sarvam AI when SARVAM_API_KEY is configured)
+    // Initialize or inject providers (Sarvam -> Gemini -> Groq fallback without requiring GROQ_API_KEY)
     this.sttProvider =
       config.providers?.stt ||
-      (process.env.SARVAM_API_KEY ? new SarvamSTTProvider() : new GroqWhisperProvider());
+      (process.env.SARVAM_API_KEY
+        ? new SarvamSTTProvider()
+        : process.env.GEMINI_API_KEY
+        ? new GeminiSTTProvider()
+        : new GroqWhisperProvider());
     this.llmProvider = config.providers?.llm || new GeminiProvider();
     this.ttsProvider =
       config.providers?.tts ||

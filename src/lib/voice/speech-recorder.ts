@@ -36,6 +36,7 @@ export class SpeechRecorder {
   private silenceTimer: NodeJS.Timeout | null = null;
   private maxDurationTimer: NodeJS.Timeout | null = null;
   private fallbackChunkTimer: NodeJS.Timeout | null = null;
+  private browserRec: any = null;
   private languageCode: string = "auto";
 
   constructor(callbacks: SpeechRecorderCallbacks) {
@@ -350,32 +351,99 @@ export class SpeechRecorder {
         body: formData,
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        this.callbacks.onError?.(data?.error || "Speech recognition error. Please try again.");
+        const rawErr = String(data?.error || "");
+        if (/groq|quota|402|insufficient/i.test(rawErr)) {
+          const startedBrowser = this.startBrowserSpeechFallback();
+          if (!startedBrowser) {
+            this.callbacks.onError?.("Voice service temporarily unavailable. Please select your language or type your message.");
+          }
+          return;
+        }
+        this.callbacks.onError?.(rawErr || "Speech recognition error. Please try again.");
       } else if (data.text && data.text.trim().length > 0) {
-        console.log("[SpeechRecorder] Sarvam transcribed:", data.text, data.languageCode || "");
+        console.log(`[SpeechRecorder] ${data.provider || "STT"} transcribed:`, data.text, data.languageCode || "");
         didEmitTranscript = true;
         // Pause passive mic capture while AI processes/speaks; caller re-enables on audio end (or user taps for barge-in)
         this.isRunning = false;
         this.callbacks.onTranscript(data.text.trim(), data.languageCode);
+      } else if (data.useBrowserFallback) {
+        const startedBrowser = this.startBrowserSpeechFallback();
+        if (!startedBrowser && wasManualSubmit) {
+          this.callbacks.onError?.("Speech service limit reached. Please type your message or use Chrome on-device voice.");
+        }
+        return;
       } else if (wasManualSubmit) {
         this.callbacks.onError?.("Could not hear speech clearly. Please speak closer to your mic.");
       }
     } catch (err: any) {
       console.warn("[SpeechRecorder] Transcription error:", err);
-      this.callbacks.onError?.("Transcription failed. Check your connection and try again.");
+      const startedBrowser = this.startBrowserSpeechFallback();
+      if (!startedBrowser) {
+        this.callbacks.onError?.("Transcription failed. Check your connection and try again.");
+      }
     } finally {
       this.callbacks.onTranscribingChange?.(false);
       // Only auto-restart listening when no transcript was emitted (e.g. silent/empty chunk),
       // so the mic doesn't race with the AI's thinking/playback phase.
-      if (!didEmitTranscript && this.isRunning) {
+      if (!didEmitTranscript && this.isRunning && !this.browserRec) {
         setTimeout(() => {
-          if (this.isRunning) {
+          if (this.isRunning && !this.browserRec) {
             this.startMediaRecorder();
           }
         }, 200);
       }
+    }
+  }
+
+  private startBrowserSpeechFallback(): boolean {
+    if (typeof window === "undefined") return false;
+    const SpeechRec = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRec) return false;
+
+    try {
+      const rec = new SpeechRec();
+      const targetLang =
+        this.languageCode && this.languageCode !== "auto" && this.languageCode !== "unknown"
+          ? this.languageCode
+          : navigator.language || "en-IN";
+      rec.lang = targetLang;
+      rec.continuous = false;
+      rec.interimResults = false;
+      this.browserRec = rec;
+      this.callbacks.onListeningChange?.(true);
+
+      let emitted = false;
+      rec.onresult = (event: any) => {
+        const transcript = event?.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          emitted = true;
+          this.isRunning = false;
+          this.browserRec = null;
+          this.callbacks.onListeningChange?.(false);
+          this.callbacks.onTranscript(transcript, targetLang);
+        }
+      };
+      rec.onerror = (ev: any) => {
+        this.browserRec = null;
+        this.callbacks.onListeningChange?.(false);
+        if (ev?.error === "not-allowed" || ev?.error === "service-not-allowed") {
+          this.callbacks.onError?.("Microphone permission denied. Please allow microphone access.");
+        }
+      };
+      rec.onend = () => {
+        this.browserRec = null;
+        this.callbacks.onListeningChange?.(false);
+        if (!emitted && this.isRunning) {
+          this.startMediaRecorder();
+        }
+      };
+      rec.start();
+      return true;
+    } catch {
+      this.browserRec = null;
+      return false;
     }
   }
 
@@ -386,6 +454,13 @@ export class SpeechRecorder {
     this.manualSubmit = false;
     this.cleanupTimers();
     this.cleanupMeter();
+
+    if (this.browserRec) {
+      try {
+        this.browserRec.abort();
+      } catch {}
+      this.browserRec = null;
+    }
 
     if (this.mediaRecorder && this.mediaRecorder.state !== "inactive") {
       try {

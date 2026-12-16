@@ -2,6 +2,40 @@
 
 import type { ClinicalTelemetryContext } from '@/core/types/providers';
 
+export const VOICE_LANGUAGE_STORAGE_KEY = 'beatahead_voice_language';
+
+const UI_LOCALE_TO_VOICE_LANG: Record<string, string> = {
+  kn: 'kn-IN',
+  hi: 'hi-IN',
+  ta: 'ta-IN',
+  te: 'te-IN',
+};
+
+export function resolveInitialVoiceLanguage(uiLocale?: string): string {
+  let effectiveLocale = uiLocale;
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(VOICE_LANGUAGE_STORAGE_KEY);
+      if (saved && saved.trim()) return saved.trim();
+      if (!effectiveLocale) {
+        effectiveLocale = window.localStorage.getItem('beatahead-language') || undefined;
+      }
+    } catch {}
+  }
+  if (effectiveLocale && UI_LOCALE_TO_VOICE_LANG[effectiveLocale]) {
+    return UI_LOCALE_TO_VOICE_LANG[effectiveLocale];
+  }
+  return 'auto';
+}
+
+export function persistVoiceLanguage(code: string): void {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(VOICE_LANGUAGE_STORAGE_KEY, code);
+    } catch {}
+  }
+}
+
 export interface VoiceTurnLatencyMetrics {
   sttMs?: number;
   llmTtftMs?: number;

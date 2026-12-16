@@ -10,6 +10,9 @@ import {
 import { cleanTextForTTS, SentenceChunker } from '../src/core/utils/sentence-chunker';
 import { extractCardiacFindings } from '../src/core/extraction/deterministic-extractor';
 import { cardiacTools } from '../src/core/default-agent';
+import { SarvamTTSProvider } from '../src/core/providers/tts/sarvam-tts-provider';
+import { SarvamSTTProvider } from '../src/core/providers/stt/sarvam-stt-provider';
+import { POST as transcribePost } from '../src/app/api/voice/transcribe/route';
 
 describe('Voice AI Core Pipeline Regression Suite', () => {
   it('preserves Indic Unicode scripts & combining marks in echo filter while blocking exact echoes', () => {
@@ -135,5 +138,78 @@ describe('Voice AI Core Pipeline Regression Suite', () => {
       { callId: 'test_offline', callerId: 'Patient', timestamp: Date.now() }
     );
     assert.equal(offlineRes.telemetryConnected, false);
+  });
+
+  it('handles Sarvam 402 quota exhaustion gracefully without requiring GROQ_API_KEY', async () => {
+    const originalFetch = global.fetch;
+    const origSarvam = process.env.SARVAM_API_KEY;
+    const origGemini = process.env.GEMINI_API_KEY;
+    const origGroq = process.env.GROQ_API_KEY;
+
+    try {
+      process.env.SARVAM_API_KEY = 'sk_test_sarvam_key_12345';
+      process.env.GEMINI_API_KEY = 'AIzaTestGeminiKey12345';
+      delete process.env.GROQ_API_KEY;
+
+      // Mock Sarvam TTS 402 -> fail open to empty Buffer (browser SpeechSynthesis fallback)
+      global.fetch = (async () =>
+        new Response(
+          JSON.stringify({ error: { message: 'No credits available.', code: 'insufficient_quota_error' } }),
+          { status: 402, headers: { 'Content-Type': 'application/json' } }
+        )) as any;
+
+      const tts = new SarvamTTSProvider({ apiKey: 'sk_test_sarvam_key_12345' });
+      const ttsBuf = await tts.synthesizeSpeech('ನಮಸ್ಕಾರ', { languageCode: 'kn-IN' });
+      assert.equal(ttsBuf.length, 0);
+
+      // Mock Sarvam STT 402 -> GeminiSTT accurately transcribes Kannada without requiring GROQ_API_KEY
+      let geminiCalled = false;
+      global.fetch = (async (url: string | URL) => {
+        const u = String(url);
+        if (u.includes('api.sarvam.ai/speech-to-text')) {
+          return new Response(
+            JSON.stringify({ error: { message: 'No credits available.', code: 'insufficient_quota_error' } }),
+            { status: 402, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (u.includes('generativelanguage.googleapis.com')) {
+          geminiCalled = true;
+          return new Response(
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: 'ನನಗೆ ಎದೆ ನೋವು ಬರುತ್ತಿದೆ.' }] } }],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        throw new Error('Unexpected fetch URL: ' + u);
+      }) as any;
+
+      const stt = new SarvamSTTProvider({ apiKey: 'sk_test_sarvam_key_12345' });
+      await assert.rejects(
+        () => stt.transcribeAudioChunk(Buffer.alloc(400, 1), { encoding: 'webm', sampleRate: 16000 }),
+        /SARVAM_QUOTA_EXCEEDED/
+      );
+
+      const fd = new FormData();
+      fd.append('file', new Blob([new Uint8Array(400)], { type: 'audio/webm' }), 'speech.webm');
+      fd.append('languageCode', 'auto');
+      const req = new Request('http://localhost/api/voice/transcribe', { method: 'POST', body: fd });
+      const res = await transcribePost(req);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as any;
+      assert.equal(geminiCalled, true);
+      assert.equal(body.provider, 'GeminiSTT');
+      assert.equal(body.languageCode, 'kn-IN');
+      assert.equal(body.text, 'ನನಗೆ ಎದೆ ನೋವು ಬರುತ್ತಿದೆ.');
+      assert.equal(body.sarvamQuotaExhausted, true);
+    } finally {
+      global.fetch = originalFetch;
+      if (origSarvam === undefined) delete process.env.SARVAM_API_KEY;
+      else process.env.SARVAM_API_KEY = origSarvam;
+      if (origGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = origGemini;
+      if (origGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = origGroq;
+    }
   });
 });

@@ -108,7 +108,15 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
 
     if (!response.ok) {
       const errText = await response.text();
-      if (response.status === 400 && (errText.toLowerCase().includes('empty') || errText.toLowerCase().includes('too short') || errText.toLowerCase().includes('duration'))) {
+      if (response.status === 402 || errText.includes('insufficient_quota_error')) {
+        throw new Error(`SARVAM_QUOTA_EXCEEDED: ${errText}`);
+      }
+      if (
+        response.status === 400 &&
+        (errText.toLowerCase().includes('empty') ||
+          errText.toLowerCase().includes('too short') ||
+          errText.toLowerCase().includes('duration'))
+      ) {
         return { text: '', isFinal: false };
       }
       throw new Error(`Sarvam STT API returned ${response.status}: ${errText}`);

@@ -1,5 +1,6 @@
 export * from './stt/groq-whisper-provider';
 export * from './stt/sarvam-stt-provider';
+export * from './stt/gemini-stt-provider';
 export * from './stt/mock-stt-provider';
 export * from './llm/gemini-provider';
 export * from './llm/mock-llm-provider';

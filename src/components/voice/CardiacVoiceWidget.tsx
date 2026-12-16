@@ -39,6 +39,8 @@ import { useHardwareSerial } from '@/lib/hardware/HardwareSerialContext';
 import {
   streamVoiceTurn,
   buildClinicalTelemetryContext,
+  resolveInitialVoiceLanguage,
+  persistVoiceLanguage,
   type VoiceTurnLatencyMetrics,
 } from '@/lib/voice/stream-client';
 import type { ClinicalTelemetryContext } from '@/core/types/providers';
@@ -71,7 +73,7 @@ const VOICE_LANGUAGES = [
 ];
 
 export function CardiacVoiceWidget() {
-  const { t } = useI18n();
+  const { t, language: uiLocale } = useI18n();
   const pathname = usePathname();
   const sim = useSimulation();
   const hw = useHardwareSerial();
@@ -120,6 +122,12 @@ export function CardiacVoiceWidget() {
   const [statusMessage, setStatusMessage] = useState('24/7 Multilingual AI Assistant');
   const [languageCode, setLanguageCode] = useState<string>('auto');
   const languageCodeRef = useRef<string>('auto');
+  useEffect(() => {
+    const resolved = resolveInitialVoiceLanguage(uiLocale);
+    setLanguageCode(resolved);
+    languageCodeRef.current = resolved;
+    speechRecorderRef.current?.setLanguageCode(resolved);
+  }, [uiLocale]);
   const [urgencyBadge, setUrgencyBadge] = useState<string | null>(null);
   const [micError, setMicError] = useState<string | null>(null);
   const [turnMetrics, setTurnMetrics] = useState<VoiceTurnLatencyMetrics | null>(null);
@@ -714,6 +722,7 @@ export function CardiacVoiceWidget() {
                   const next = e.target.value;
                   setLanguageCode(next);
                   languageCodeRef.current = next;
+                  persistVoiceLanguage(next);
                   speechRecorderRef.current?.setLanguageCode(next);
                 }}
                 title="Select language"

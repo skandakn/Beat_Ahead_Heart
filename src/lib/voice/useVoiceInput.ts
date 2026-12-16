@@ -168,8 +168,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
             setErrorMessage("Microphone access was denied. Please allow microphone in your browser.");
             setIsListening(false);
           } else if (e.error === "network") {
-            // Web Speech API network error -> fallback to Groq Whisper MediaRecorder
-            console.log("Falling back to MediaRecorder + Groq Whisper...");
+            // Web Speech API network error -> fallback to MediaRecorder + Sarvam/Gemini STT
             startMediaRecorderFallback();
           } else if (e.error !== "no-speech" && e.error !== "aborted") {
             setErrorMessage("Speech recognition encountered an issue. Try again.");

@@ -39,6 +39,8 @@ import { useHardwareSerial } from '@/lib/hardware/HardwareSerialContext';
 import {
   streamVoiceTurn,
   buildClinicalTelemetryContext,
+  resolveInitialVoiceLanguage,
+  persistVoiceLanguage,
   type VoiceTurnLatencyMetrics,
 } from '@/lib/voice/stream-client';
 import type { ClinicalTelemetryContext } from '@/core/types/providers';
@@ -94,6 +96,12 @@ export default function HelplinePage() {
   const [callDuration, setCallDuration] = useState(0);
   const [languageCode, setLanguageCode] = useState('auto');
   const languageCodeRef = useRef('auto');
+  useEffect(() => {
+    const resolved = resolveInitialVoiceLanguage();
+    setLanguageCode(resolved);
+    languageCodeRef.current = resolved;
+    speechRecorderRef.current?.setLanguageCode(resolved);
+  }, []);
   const [transcripts, setTranscripts] = useState<
     { id?: string; speaker: 'patient' | 'assistant' | 'system'; text: string; time: string }[]
   >([]);
@@ -491,6 +499,7 @@ export default function HelplinePage() {
               const next = e.target.value;
               setLanguageCode(next);
               languageCodeRef.current = next;
+              persistVoiceLanguage(next);
               speechRecorderRef.current?.setLanguageCode(next);
             }}
             title="Select language"

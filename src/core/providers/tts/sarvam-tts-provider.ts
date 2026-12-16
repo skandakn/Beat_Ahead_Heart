@@ -117,6 +117,10 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
 
     if (!response.ok) {
       const errorText = await response.text();
+      if (response.status === 402 || errorText.includes('insufficient_quota_error')) {
+        console.warn('[SarvamTTS] Credits exhausted (402); falling back to client browser speech synthesis.');
+        return Buffer.alloc(0);
+      }
       throw new Error(`Sarvam TTS error (${response.status}): ${errorText}`);
     }
 

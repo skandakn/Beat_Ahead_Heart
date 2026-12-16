@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { GroqWhisperProvider } from '@/core/providers/stt/groq-whisper-provider';
 import { SarvamSTTProvider } from '@/core/providers/stt/sarvam-stt-provider';
+import { GeminiSTTProvider } from '@/core/providers/stt/gemini-stt-provider';
 import { isSarvamSupportedLanguage } from '@/core/utils/language-detect';
 
 function inferAudioEncoding(file: Blob): 'wav' | 'mp3' | 'mp4' | 'ogg' | 'webm' {
@@ -13,7 +14,12 @@ function inferAudioEncoding(file: Blob): 'wav' | 'mp3' | 'mp4' | 'ogg' | 'webm' 
   return 'webm';
 }
 
+function hasValidKey(val?: string): boolean {
+  return Boolean(val && val.trim().length > 8 && !/your_|placeholder|changeme/i.test(val));
+}
+
 export async function POST(request: Request) {
+  let sarvamQuotaExhausted = false;
   try {
     const formData = await request.formData();
     const file = formData.get('file') as Blob | null;
@@ -44,57 +50,91 @@ export async function POST(request: Request) {
       normalizedHint !== 'unknown' &&
       !isSarvamSupportedLanguage(normalizedHint);
 
-    const stt = process.env.SARVAM_API_KEY ? new SarvamSTTProvider() : null;
-
-    let result;
-    let providerName = stt ? stt.name : 'GroqWhisper';
-    if (isExplicitNonSarvam && process.env.GROQ_API_KEY) {
-      providerName = 'GroqWhisper';
-      result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
-        encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
-        sampleRate: 16000,
-        languageCode: normalizedHint,
-      });
-    } else if (stt) {
+    // 1. Primary: Sarvam AI STT (best accuracy for Indian languages when funded)
+    if (!isExplicitNonSarvam && hasValidKey(process.env.SARVAM_API_KEY)) {
       try {
-        result = await stt.transcribeAudioChunk(buffer, {
+        const sarvam = new SarvamSTTProvider();
+        const result = await sarvam.transcribeAudioChunk(buffer, {
           encoding,
           sampleRate: 16000,
           languageCode: normalizedHint,
         });
+        return NextResponse.json({
+          text: result.text,
+          isFinal: result.isFinal,
+          durationMs: result.durationMs,
+          languageCode: result.detectedLanguage,
+          provider: sarvam.name,
+        });
       } catch (sarvamErr: any) {
-        if (process.env.GROQ_API_KEY) {
-          console.warn('[Transcribe API] Sarvam STT failed, falling back to GroqWhisper:', sarvamErr?.message);
-          providerName = 'GroqWhisper';
-          result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
-            encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
-            sampleRate: 16000,
-            languageCode: normalizedHint,
-          });
-        } else {
-          throw sarvamErr;
-        }
+        const msg = sarvamErr?.message || '';
+        sarvamQuotaExhausted = msg.includes('SARVAM_QUOTA_EXCEEDED') || msg.includes('402');
+        console.warn('[Transcribe API] Sarvam STT unavailable, routing to Gemini STT:', msg);
       }
-    } else {
-      result = await new GroqWhisperProvider().transcribeAudioChunk(buffer, {
-        encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
-        sampleRate: 16000,
-        languageCode: normalizedHint,
-      });
     }
 
+    // 2. Accurate Dravidian/Global Fallback: Gemini Multimodal STT (does NOT require GROQ_API_KEY)
+    const geminiStt = new GeminiSTTProvider();
+    if (geminiStt.isConfigured()) {
+      try {
+        const result = await geminiStt.transcribeAudioChunk(buffer, {
+          encoding,
+          sampleRate: 16000,
+          languageCode: normalizedHint,
+        });
+        return NextResponse.json({
+          text: result.text,
+          isFinal: result.isFinal,
+          durationMs: result.durationMs,
+          languageCode: result.detectedLanguage,
+          provider: geminiStt.name,
+          sarvamQuotaExhausted,
+        });
+      } catch (geminiErr: any) {
+        console.warn('[Transcribe API] Gemini STT fallback error:', geminiErr?.message);
+      }
+    }
+
+    // 3. Optional Legacy Fallback: Groq Whisper ONLY when explicitly configured
+    if (hasValidKey(process.env.GROQ_API_KEY)) {
+      try {
+        const groq = new GroqWhisperProvider();
+        const result = await groq.transcribeAudioChunk(buffer, {
+          encoding: encoding === 'mp4' || encoding === 'ogg' ? 'webm' : encoding,
+          sampleRate: 16000,
+          languageCode: normalizedHint,
+        });
+        return NextResponse.json({
+          text: result.text,
+          isFinal: result.isFinal,
+          durationMs: result.durationMs,
+          languageCode: result.detectedLanguage,
+          provider: groq.name,
+          sarvamQuotaExhausted,
+        });
+      } catch (groqErr: any) {
+        console.warn('[Transcribe API] Groq Whisper fallback error:', groqErr?.message);
+      }
+    }
+
+    // 4. Graceful client-side SpeechRecognition handoff instead of exposing missing third-party API keys
     return NextResponse.json({
-      text: result.text,
-      isFinal: result.isFinal,
-      durationMs: result.durationMs,
-      languageCode: result.detectedLanguage,
-      provider: providerName,
+      text: '',
+      isFinal: false,
+      durationMs: 0,
+      languageCode: normalizedHint || 'auto',
+      provider: 'browser_fallback',
+      sarvamQuotaExhausted,
+      useBrowserFallback: true,
     });
   } catch (error: any) {
-    console.error('[Transcribe API] Error:', error.message);
-    return NextResponse.json(
-      { error: error.message || 'Speech-to-text failed' },
-      { status: 500 }
-    );
+    console.error('[Transcribe API] Unexpected error:', error?.message);
+    return NextResponse.json({
+      text: '',
+      isFinal: false,
+      provider: 'browser_fallback',
+      sarvamQuotaExhausted,
+      useBrowserFallback: true,
+    });
   }
 }
