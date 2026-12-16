@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GeminiProvider } from "@/core/providers/llm/gemini-provider";
+import { buildMultilingualInstruction } from "@/core/utils/language-detect";
 import { buildNutriSystemPrompt } from "@/lib/nutri/prompt";
 import type { NutriIntent } from "@/lib/nutri/types";
 
@@ -9,6 +10,7 @@ interface ChatRequestBody {
   userProfile: Record<string, unknown> | null;
   intent: NutriIntent;
   googleFitNutrition?: Record<string, unknown> | null;
+  languageCode?: string;
 }
 
 export async function POST(request: Request) {
@@ -20,6 +22,7 @@ export async function POST(request: Request) {
       userProfile = null,
       intent = "chat",
       googleFitNutrition = null,
+      languageCode,
     } = body;
 
     if (!Array.isArray(messages)) {
@@ -28,17 +31,6 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
-
-    // ── Build system prompt server-side (GEMINI_API_KEY never leaves the server)
-    const systemInstruction = buildNutriSystemPrompt(
-      isiContext as any,
-      userProfile as any,
-      intent,
-      googleFitNutrition as any
-    );
-
-    // ── Instantiate provider — reads GEMINI_API_KEY from process.env
-    const provider = new GeminiProvider();
 
     // ── Sanitise messages: only user/assistant roles, non-empty content
     const llmMessages = messages
@@ -60,6 +52,20 @@ export async function POST(request: Request) {
         content: "Please provide nutrition guidance based on my profile.",
       });
     }
+
+    const lastUserText = llmMessages[llmMessages.length - 1]?.content ?? "";
+    const langInstruction = buildMultilingualInstruction(lastUserText, languageCode);
+
+    // ── Build system prompt server-side (GEMINI_API_KEY never leaves the server)
+    const systemInstruction = `${buildNutriSystemPrompt(
+      isiContext as any,
+      userProfile as any,
+      intent,
+      googleFitNutrition as any
+    )}\n\n${langInstruction}`;
+
+    // ── Instantiate provider — reads GEMINI_API_KEY from process.env
+    const provider = new GeminiProvider();
 
     const response = await provider.generateResponse({
       messages: llmMessages,

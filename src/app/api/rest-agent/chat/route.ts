@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GeminiProvider } from "@/core/providers/llm/gemini-provider";
+import { buildMultilingualInstruction } from "@/core/utils/language-detect";
 import { buildRestSystemPrompt } from "@/lib/fit-rest/rest-prompt";
 import type {
   RestIntent,
@@ -14,6 +15,7 @@ interface ChatRequestBody {
   restProfile: unknown;
   recoveryContext: unknown;
   intent: unknown;
+  languageCode?: unknown;
 }
 
 // ── Runtime validation helpers ────────────────────────────────────────────────
@@ -184,6 +186,7 @@ export async function POST(request: Request) {
       restProfile = null,
       recoveryContext = null,
       intent = "chat",
+      languageCode,
     } = body;
 
     // Validate messages
@@ -240,13 +243,19 @@ export async function POST(request: Request) {
       );
     }
 
+    const lastUserText = llmMessages[llmMessages.length - 1]?.content ?? "";
+    const langInstruction = buildMultilingualInstruction(
+      lastUserText,
+      typeof languageCode === "string" ? languageCode : undefined
+    );
+
     // ── Build system prompt server-side (GEMINI_API_KEY never leaves the server)
-    const systemInstruction = buildRestSystemPrompt(
+    const systemInstruction = `${buildRestSystemPrompt(
       validatedProfile,
       intent,
       validatedISIContext,
       validatedRecoveryContext
-    );
+    )}\n\n${langInstruction}`;
 
     // ── Instantiate provider — reads GEMINI_API_KEY from process.env
     const provider = new GeminiProvider();

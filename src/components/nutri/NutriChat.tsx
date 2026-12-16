@@ -15,8 +15,14 @@ import {
   MessageSquare,
   Sparkles,
   Mic,
+  Volume2,
+  VolumeX,
+  Square,
 } from "lucide-react";
 import { useVoiceInput } from "@/lib/voice/useVoiceInput";
+import { useAgentVoiceOutput } from "@/lib/voice/useAgentVoiceOutput";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { localeToBcp47 } from "@/core/utils/language-detect";
 import type { NutriISIContext } from "@/lib/nutri/types";
 
 // ─── Quick-prompt chips ───────────────────────────────────────────────────────
@@ -88,6 +94,9 @@ function MessageBubble({
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function NutriChat({ isiContext }: NutriChatProps) {
+  const { language } = useI18n();
+  const appBcp47 = localeToBcp47(language);
+  const detectedLangRef = useRef<string | undefined>(undefined);
   const { messages, isLoading, error, sendMessage, clearMessages, clearError } =
     useNutri();
 
@@ -100,10 +109,39 @@ export function NutriChat({ isiContext }: NutriChatProps) {
     errorMessage: micError,
     toggleListening,
   } = useVoiceInput({
-    onTranscript: (spokenText) => {
+    lang: language === "en" ? "unknown" : appBcp47,
+    onTranscript: (spokenText, detectedLang) => {
+      if (detectedLang && detectedLang !== "unknown" && detectedLang !== "auto") {
+        detectedLangRef.current = detectedLang;
+      }
       setInput((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
     },
   });
+
+  const {
+    voiceEnabled,
+    toggleVoice,
+    isSpeaking,
+    isSynthesizing,
+    speakingMessageId,
+    speakMessage,
+    stopSpeaking,
+  } = useAgentVoiceOutput({ languageCode: appBcp47 });
+
+  const lastSpokenIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    if (
+      voiceEnabled &&
+      last &&
+      last.role === "assistant" &&
+      last.id !== "msg_init_nutri" &&
+      last.id !== lastSpokenIdRef.current
+    ) {
+      lastSpokenIdRef.current = last.id;
+      void speakMessage(last.content, last.id, detectedLangRef.current || appBcp47);
+    }
+  }, [messages, voiceEnabled, speakMessage, appBcp47]);
 
   // Auto-scroll to latest message
   useEffect(() => {
@@ -114,7 +152,7 @@ export function NutriChat({ isiContext }: NutriChatProps) {
     const msg = (text ?? input).trim();
     if (!msg || isLoading) return;
     setInput("");
-    sendMessage(msg, "chat", isiContext ?? undefined);
+    sendMessage(msg, "chat", isiContext ?? undefined, detectedLangRef.current || appBcp47);
   }
 
   function handleQuickPrompt(prompt: (typeof QUICK_PROMPTS)[number]) {
@@ -122,7 +160,8 @@ export function NutriChat({ isiContext }: NutriChatProps) {
     sendMessage(
       prompt.text,
       "intent" in prompt ? prompt.intent : "chat",
-      isiContext ?? undefined
+      isiContext ?? undefined,
+      detectedLangRef.current || appBcp47
     );
   }
 
@@ -134,16 +173,32 @@ export function NutriChat({ isiContext }: NutriChatProps) {
             <Sparkles className="h-4 w-4 text-emerald-600" />
             <CardTitle className="text-sm">24/7 Beat Ahead Assistant</CardTitle>
           </div>
-          {messages.length > 0 && (
+          <div className="flex items-center gap-2">
             <button
-              onClick={clearMessages}
-              title="Clear conversation"
-              className="flex items-center gap-1 text-[11px] text-navy-400 hover:text-navy-600 transition-colors"
+              type="button"
+              onClick={toggleVoice}
+              title={voiceEnabled ? "Mute Sarvam AI voice replies" : "Enable Sarvam AI voice replies"}
+              className={cn(
+                "flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors",
+                voiceEnabled
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                  : "bg-navy-50 text-navy-400 border-navy-200"
+              )}
             >
-              <RefreshCw className="h-3 w-3" />
-              Clear
+              {voiceEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+              {voiceEnabled ? "Voice On" : "Voice Off"}
             </button>
-          )}
+            {messages.length > 0 && (
+              <button
+                onClick={clearMessages}
+                title="Clear conversation"
+                className="flex items-center gap-1 text-[11px] text-navy-400 hover:text-navy-600 transition-colors"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Clear
+              </button>
+            )}
+          </div>
         </div>
         <p className="text-[11px] text-navy-400">
           Informational only — not medical or dietary advice.
@@ -184,7 +239,33 @@ export function NutriChat({ isiContext }: NutriChatProps) {
 
           {/* Messages */}
           {messages.map((msg) => (
-            <MessageBubble key={msg.id} role={msg.role} content={msg.content} />
+            <div key={msg.id} className="space-y-1">
+              <MessageBubble role={msg.role} content={msg.content} />
+              {msg.role === "assistant" && (
+                <div className="pl-9">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isSpeaking && speakingMessageId === msg.id
+                        ? stopSpeaking()
+                        : void speakMessage(msg.content, msg.id)
+                    }
+                    className="inline-flex items-center gap-1 text-[10px] text-navy-400 hover:text-emerald-600 transition-colors"
+                  >
+                    {isSpeaking && speakingMessageId === msg.id ? (
+                      <>
+                        <Square className="h-2.5 w-2.5 fill-current" />{" "}
+                        {isSynthesizing ? "Preparing audio..." : "Stop"}
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-2.5 w-2.5" /> Listen
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
           ))}
 
           {/* Typing indicator */}

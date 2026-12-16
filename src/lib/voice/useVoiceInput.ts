@@ -3,12 +3,15 @@
 import { useState, useRef, useCallback, useEffect } from "react";
 
 export interface UseVoiceInputOptions {
-  onTranscript?: (text: string) => void;
+  onTranscript?: (text: string, detectedLanguage?: string) => void;
   lang?: string;
+  preferSarvam?: boolean;
 }
 
+const TRANSCRIBE_TIMEOUT_MS = 20000;
+
 export function useVoiceInput(options: UseVoiceInputOptions = {}) {
-  const { onTranscript, lang = "en-US" } = options;
+  const { onTranscript, lang = "unknown", preferSarvam = true } = options;
 
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -18,6 +21,9 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const isListeningRef = useRef(false);
+  const browserFallbackActiveRef = useRef(false);
+  const onTranscriptRef = useRef(onTranscript);
+  onTranscriptRef.current = onTranscript;
 
   useEffect(() => {
     isListeningRef.current = isListening;
@@ -40,11 +46,74 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
     };
   }, []);
 
-  // MediaRecorder + Sarvam/Whisper STT Fallback
-  const startMediaRecorderFallback = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setErrorMessage("Microphone is not supported in this browser.");
-      setIsListening(false);
+  // Browser Web Speech API fallback (used if MediaRecorder is unavailable)
+  const startWebSpeechFallback = useCallback(() => {
+    if (typeof window === "undefined") return false;
+    const SpeechRecognition =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) return false;
+
+    try {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.abort();
+        } catch {}
+      }
+
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.lang = !lang || lang === "unknown" || lang === "auto" ? "en-IN" : lang;
+
+      recognition.onstart = () => {
+        setIsListening(true);
+        setErrorMessage(null);
+      };
+
+      recognition.onresult = (event: any) => {
+        const last = event.results[event.results.length - 1];
+        if (last.isFinal) {
+          const text = last[0].transcript.trim();
+          if (text.length > 0) {
+            onTranscriptRef.current?.(text, recognition.lang);
+          }
+        }
+      };
+
+      recognition.onerror = (e: any) => {
+        console.warn("Web Speech API error:", e.error);
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+          setErrorMessage("Microphone access was denied. Please allow microphone in your browser.");
+        } else if (e.error !== "no-speech" && e.error !== "aborted") {
+          setErrorMessage("Speech recognition encountered an issue. Try again.");
+        }
+        setIsListening(false);
+      };
+
+      recognition.onend = () => {
+        setIsListening(false);
+      };
+
+      recognition.start();
+      recognitionRef.current = recognition;
+      return true;
+    } catch (err) {
+      console.warn("Error starting Web Speech API:", err);
+      return false;
+    }
+  }, [lang]);
+
+  // MediaRecorder + Sarvam AI STT (primary multilingual path)
+  const startSarvamRecorder = useCallback(async () => {
+    if (
+      typeof window === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      if (!startWebSpeechFallback()) {
+        setErrorMessage("Microphone is not supported in this browser.");
+        setIsListening(false);
+      }
       return;
     }
 
@@ -58,7 +127,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
         "audio/ogg",
       ];
       const supportedType = preferredTypes.find(
-        (t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported?.(t)
+        (t) => MediaRecorder.isTypeSupported?.(t)
       );
       const recorder = supportedType
         ? new MediaRecorder(stream, { mimeType: supportedType })
@@ -83,6 +152,9 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
           const audioBlob = new Blob(audioChunksRef.current, { type: cleanMime });
           audioChunksRef.current = [];
 
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
+
           try {
             const formData = new FormData();
             formData.append("file", audioBlob, `speech.${ext}`);
@@ -92,21 +164,43 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
             const res = await fetch("/api/voice/transcribe", {
               method: "POST",
               body: formData,
+              signal: controller.signal,
             });
 
             if (!res.ok) {
-              throw new Error("Transcription server error");
+              throw new Error(`Transcription server error (${res.status})`);
             }
 
-            const data = await res.json();
+            const data = (await res.json()) as {
+              text?: string;
+              languageCode?: string;
+              useBrowserFallback?: boolean;
+              sarvamQuotaExhausted?: boolean;
+            };
             if (data.text && data.text.trim().length > 0) {
-              onTranscript?.(data.text.trim());
+              browserFallbackActiveRef.current = false;
+              onTranscriptRef.current?.(data.text.trim(), data.languageCode);
               setErrorMessage(null);
+            } else if (data.useBrowserFallback) {
+              const hasBrowserSpeech =
+                typeof window !== "undefined" &&
+                Boolean((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
+              if (hasBrowserSpeech) {
+                browserFallbackActiveRef.current = true;
+                setErrorMessage("Cloud speech busy — tap the mic again to use on-device voice input.");
+              } else {
+                setErrorMessage("Could not hear clear speech. Please try again or type your message.");
+              }
             }
           } catch (err: any) {
             console.warn("Voice transcription failed:", err);
-            setErrorMessage("Could not transcribe speech. Please try again.");
+            setErrorMessage(
+              err?.name === "AbortError"
+                ? "Transcription timed out on a slow connection. Please try a shorter phrase."
+                : "Could not transcribe speech. Please try again."
+            );
           } finally {
+            clearTimeout(timeoutId);
             setIsTranscribing(false);
           }
         }
@@ -119,82 +213,27 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}) {
       console.warn("MediaRecorder mic access error:", err);
       if (err.name === "NotAllowedError" || err.name === "PermissionDeniedError") {
         setErrorMessage("Microphone access was denied. Please allow microphone in your browser.");
-      } else {
+        setIsListening(false);
+      } else if (!startWebSpeechFallback()) {
         setErrorMessage("Microphone unavailable. Please check your audio input.");
+        setIsListening(false);
       }
-      setIsListening(false);
     }
-  }, [onTranscript]);
+  }, [lang, startWebSpeechFallback]);
 
   const startListening = useCallback(() => {
     setErrorMessage(null);
-
     if (typeof window === "undefined") return;
 
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-    if (SpeechRecognition) {
-      try {
-        if (recognitionRef.current) {
-          try {
-            recognitionRef.current.abort();
-          } catch {}
-        }
-
-        const recognition = new SpeechRecognition();
-        recognition.continuous = false;
-        recognition.interimResults = false;
-        recognition.lang = lang;
-
-        recognition.onstart = () => {
-          setIsListening(true);
-          setErrorMessage(null);
-        };
-
-        recognition.onresult = (event: any) => {
-          const last = event.results[event.results.length - 1];
-          if (last.isFinal) {
-            const text = last[0].transcript.trim();
-            if (text.length > 0) {
-              onTranscript?.(text);
-            }
-          }
-        };
-
-        recognition.onerror = (e: any) => {
-          console.warn("Web Speech API error:", e.error);
-          if (e.error === "not-allowed" || e.error === "service-not-allowed") {
-            setErrorMessage("Microphone access was denied. Please allow microphone in your browser.");
-            setIsListening(false);
-          } else if (e.error === "network") {
-            // Web Speech API network error -> fallback to MediaRecorder + Sarvam/Gemini STT
-            startMediaRecorderFallback();
-          } else if (e.error !== "no-speech" && e.error !== "aborted") {
-            setErrorMessage("Speech recognition encountered an issue. Try again.");
-            setIsListening(false);
-          } else {
-            setIsListening(false);
-          }
-        };
-
-        recognition.onend = () => {
-          setIsListening(false);
-        };
-
-        recognition.start();
-        recognitionRef.current = recognition;
-        return;
-      } catch (err) {
-        console.warn("Error starting Web Speech API, falling back:", err);
-        startMediaRecorderFallback();
-        return;
-      }
+    if (preferSarvam && !browserFallbackActiveRef.current) {
+      void startSarvamRecorder();
+      return;
     }
 
-    // No SpeechRecognition support in browser -> fallback to MediaRecorder
-    startMediaRecorderFallback();
-  }, [lang, onTranscript, startMediaRecorderFallback]);
+    if (!startWebSpeechFallback()) {
+      void startSarvamRecorder();
+    }
+  }, [preferSarvam, startSarvamRecorder, startWebSpeechFallback]);
 
   const stopListening = useCallback(() => {
     if (recognitionRef.current) {

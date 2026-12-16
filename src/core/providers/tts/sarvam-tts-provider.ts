@@ -1,6 +1,10 @@
 import { TextToSpeechProvider, TTSAudioFormat } from '../../types/providers';
 import { detectLanguageCodeFromText, isSarvamSupportedLanguage } from '../../utils/language-detect';
 import { cleanTextForTTS } from '../../utils/sentence-chunker';
+import {
+  isSarvamQuotaCoolingDown,
+  markSarvamQuotaCooldown,
+} from '../sarvam-quota';
 
 export interface SarvamTTSConfig {
   apiKey?: string;
@@ -41,6 +45,10 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
     }
 
     if (!text || text.trim().length === 0) {
+      return Buffer.alloc(0);
+    }
+
+    if (isSarvamQuotaCoolingDown(this.apiKey)) {
       return Buffer.alloc(0);
     }
 
@@ -95,7 +103,7 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(requestBody),
-          signal: AbortSignal.timeout(3800),
+          signal: AbortSignal.timeout(9500),
         });
         if (response.status >= 500 && attempt === 0) {
           await new Promise((r) => setTimeout(r, 120));
@@ -118,6 +126,7 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
     if (!response.ok) {
       const errorText = await response.text();
       if (response.status === 402 || errorText.includes('insufficient_quota_error')) {
+        markSarvamQuotaCooldown(this.apiKey);
         console.warn('[SarvamTTS] Credits exhausted (402); falling back to client browser speech synthesis.');
         return Buffer.alloc(0);
       }

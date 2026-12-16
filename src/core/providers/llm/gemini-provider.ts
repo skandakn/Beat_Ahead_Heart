@@ -63,7 +63,7 @@ export class GeminiProvider implements LLMProvider {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(modelBody),
-          signal: AbortSignal.timeout(3500),
+          signal: AbortSignal.timeout(7000),
         });
 
         if (response.ok) {
@@ -143,7 +143,7 @@ export class GeminiProvider implements LLMProvider {
               max_tokens: maxTokens,
               temperature: 0.5,
             }),
-            signal: AbortSignal.timeout(5500),
+            signal: AbortSignal.timeout(9000),
           });
           if (sarvamRes.ok) {
             const sJson = (await sarvamRes.json()) as any;

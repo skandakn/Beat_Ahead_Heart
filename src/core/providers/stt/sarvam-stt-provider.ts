@@ -1,5 +1,9 @@
 import { SpeechToTextProvider, STTTranscriptionResult } from '../../types/providers';
 import { isSarvamSupportedLanguage } from '../../utils/language-detect';
+import {
+  isSarvamQuotaCoolingDown,
+  markSarvamQuotaCooldown,
+} from '../sarvam-quota';
 
 export interface SarvamSTTConfig {
   apiKey?: string;
@@ -32,6 +36,10 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
   ): Promise<STTTranscriptionResult> {
     if (!this.apiKey) {
       throw new Error('Sarvam API Key is not configured. Set SARVAM_API_KEY in environment variables.');
+    }
+
+    if (isSarvamQuotaCoolingDown(this.apiKey)) {
+      throw new Error('SARVAM_QUOTA_EXCEEDED: credits cooldown active');
     }
 
     if (!audioBuffer || audioBuffer.length === 0) {
@@ -85,6 +93,7 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
             'api-subscription-key': this.apiKey,
           },
           body: buildFormData(),
+          signal: AbortSignal.timeout(12000),
         });
         if (response.status >= 500 && attempt === 0) {
           await new Promise((r) => setTimeout(r, 150));
@@ -109,6 +118,7 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
     if (!response.ok) {
       const errText = await response.text();
       if (response.status === 402 || errText.includes('insufficient_quota_error')) {
+        markSarvamQuotaCooldown(this.apiKey);
         throw new Error(`SARVAM_QUOTA_EXCEEDED: ${errText}`);
       }
       if (

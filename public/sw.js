@@ -1,5 +1,5 @@
 ﻿// BeatAhead Service Worker
-const CACHE_NAME = 'beatahead-v3';
+const CACHE_NAME = 'beatahead-v4';
 const STATIC_ASSETS = [
   '/manifest.json',
   '/icons/icon-192.png',

@@ -29,7 +29,8 @@ interface NutriContextValue {
   sendMessage: (
     text: string,
     intent?: NutriIntent,
-    isiContext?: NutriISIContext
+    isiContext?: NutriISIContext,
+    languageCode?: string
   ) => Promise<void>;
   clearMessages: () => void;
   clearError: () => void;
@@ -100,7 +101,8 @@ export function NutriProvider({ children }: { children: React.ReactNode }) {
     async (
       text: string,
       intent: NutriIntent = "chat",
-      isiContext?: NutriISIContext
+      isiContext?: NutriISIContext,
+      languageCode?: string
     ) => {
       const trimmed = text.trim();
       if (!trimmed) return;
@@ -139,6 +141,7 @@ export function NutriProvider({ children }: { children: React.ReactNode }) {
             userProfile: profileRef.current,
             intent,
             googleFitNutrition,
+            languageCode,
           }),
         });
 

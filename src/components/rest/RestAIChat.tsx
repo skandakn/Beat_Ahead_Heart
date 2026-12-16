@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n/I18nProvider";
+import { localeToBcp47 } from "@/core/utils/language-detect";
 import {
   Send,
   Bot,
@@ -16,8 +17,12 @@ import {
   MessageSquare,
   Moon,
   Mic,
+  Volume2,
+  VolumeX,
+  Square,
 } from "lucide-react";
 import { useVoiceInput } from "@/lib/voice/useVoiceInput";
+import { useAgentVoiceOutput } from "@/lib/voice/useAgentVoiceOutput";
 import type { RestIntent, FitRestISIContext } from "@/lib/fit-rest/types";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -102,8 +107,10 @@ const INITIAL_REST_MESSAGE: RestMessage = {
 // ─── Main component ───────────────────────────────────────────────────────────
 
 export function RestAIChat() {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const { restProfile, recoveryState } = useFitRest();
+  const appBcp47 = localeToBcp47(language);
+  const detectedLangRef = useRef<string | undefined>(undefined);
 
   const [messages, setMessages] = useState<RestMessage[]>([INITIAL_REST_MESSAGE]);
   const [input, setInput] = useState("");
@@ -118,10 +125,24 @@ export function RestAIChat() {
     errorMessage: micError,
     toggleListening,
   } = useVoiceInput({
-    onTranscript: (spokenText) => {
+    lang: language === "en" ? "unknown" : appBcp47,
+    onTranscript: (spokenText, detectedLang) => {
+      if (detectedLang && detectedLang !== "unknown" && detectedLang !== "auto") {
+        detectedLangRef.current = detectedLang;
+      }
       setInput((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
     },
   });
+
+  const {
+    voiceEnabled,
+    toggleVoice,
+    isSpeaking,
+    isSynthesizing,
+    speakingMessageId,
+    speakMessage,
+    stopSpeaking,
+  } = useAgentVoiceOutput({ languageCode: appBcp47 });
 
   // Auto-scroll to latest message
   useEffect(() => {
@@ -165,6 +186,7 @@ export function RestAIChat() {
           isiContext,
           recoveryContext: recoveryState,
           intent,
+          languageCode: detectedLangRef.current || appBcp47,
         }),
       });
 
@@ -190,6 +212,9 @@ export function RestAIChat() {
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
+      if (voiceEnabled) {
+        void speakMessage(assistantMsg.content, assistantMsg.id, detectedLangRef.current || appBcp47);
+      }
     } catch (err: unknown) {
       const message =
         err instanceof Error
@@ -233,16 +258,32 @@ export function RestAIChat() {
             <Moon className="h-4 w-4 text-indigo-600" />
             <CardTitle className="text-sm">{t("agent.aiSleepCoach")}</CardTitle>
           </div>
-          {messages.length > 0 && (
+          <div className="flex items-center gap-2">
             <button
-              onClick={clearMessages}
-              title="Clear conversation"
-              className="flex items-center gap-1 text-[11px] text-navy-400 hover:text-navy-600 transition-colors"
+              type="button"
+              onClick={toggleVoice}
+              title={voiceEnabled ? "Mute Sarvam AI voice replies" : "Enable Sarvam AI voice replies"}
+              className={cn(
+                "flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors",
+                voiceEnabled
+                  ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                  : "bg-navy-50 text-navy-400 border-navy-200"
+              )}
             >
-              <RefreshCw className="h-3 w-3" />
-              Clear
+              {voiceEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+              {voiceEnabled ? "Voice On" : "Voice Off"}
             </button>
-          )}
+            {messages.length > 0 && (
+              <button
+                onClick={clearMessages}
+                title="Clear conversation"
+                className="flex items-center gap-1 text-[11px] text-navy-400 hover:text-navy-600 transition-colors"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Clear
+              </button>
+            )}
+          </div>
         </div>
         <div className="space-y-1">
           <p className="text-[11px] text-navy-400">
@@ -285,7 +326,33 @@ export function RestAIChat() {
 
           {/* Messages */}
           {messages.map((msg) => (
-            <MessageBubble key={msg.id} role={msg.role} content={msg.content} />
+            <div key={msg.id} className="space-y-1">
+              <MessageBubble role={msg.role} content={msg.content} />
+              {msg.role === "assistant" && (
+                <div className="pl-9">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isSpeaking && speakingMessageId === msg.id
+                        ? stopSpeaking()
+                        : void speakMessage(msg.content, msg.id)
+                    }
+                    className="inline-flex items-center gap-1 text-[10px] text-navy-400 hover:text-indigo-600 transition-colors"
+                  >
+                    {isSpeaking && speakingMessageId === msg.id ? (
+                      <>
+                        <Square className="h-2.5 w-2.5 fill-current" />{" "}
+                        {isSynthesizing ? "Preparing audio..." : "Stop"}
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-2.5 w-2.5" /> Listen
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
           ))}
 
           {/* Typing indicator */}

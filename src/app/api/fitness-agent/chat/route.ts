@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GeminiProvider } from "@/core/providers/llm/gemini-provider";
+import { buildMultilingualInstruction } from "@/core/utils/language-detect";
 import { buildFitnessSystemPrompt } from "@/lib/fit-rest/fitness-prompt";
 import type {
   FitnessIntent,
@@ -16,6 +17,7 @@ interface ChatRequestBody {
   recoveryContext: unknown;
   intent: unknown;
   workouts?: unknown;
+  languageCode?: unknown;
 }
 
 // ── Runtime validation helpers ────────────────────────────────────────────────
@@ -196,6 +198,7 @@ export async function POST(request: Request) {
       recoveryContext = null,
       intent = "chat",
       workouts = null,
+      languageCode,
     } = body;
 
     // Validate messages
@@ -252,14 +255,20 @@ export async function POST(request: Request) {
       );
     }
 
+    const lastUserText = llmMessages[llmMessages.length - 1]?.content ?? "";
+    const langInstruction = buildMultilingualInstruction(
+      lastUserText,
+      typeof languageCode === "string" ? languageCode : undefined
+    );
+
     // ── Build system prompt server-side (GEMINI_API_KEY never leaves the server)
-    const systemInstruction = buildFitnessSystemPrompt(
+    const systemInstruction = `${buildFitnessSystemPrompt(
       validatedProfile,
       intent,
       validatedISIContext,
       validatedRecoveryContext,
       Array.isArray(workouts) ? (workouts as WorkoutSession[]) : null
-    );
+    )}\n\n${langInstruction}`;
 
     // ── Instantiate provider — reads GEMINI_API_KEY from process.env
     const provider = new GeminiProvider();

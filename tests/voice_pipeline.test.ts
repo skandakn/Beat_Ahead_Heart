@@ -12,6 +12,7 @@ import { extractCardiacFindings } from '../src/core/extraction/deterministic-ext
 import { cardiacTools } from '../src/core/default-agent';
 import { SarvamTTSProvider } from '../src/core/providers/tts/sarvam-tts-provider';
 import { SarvamSTTProvider } from '../src/core/providers/stt/sarvam-stt-provider';
+import { clearSarvamQuotaCooldown } from '../src/core/providers/sarvam-quota';
 import { POST as transcribePost } from '../src/app/api/voice/transcribe/route';
 
 describe('Voice AI Core Pipeline Regression Suite', () => {
@@ -147,33 +148,49 @@ describe('Voice AI Core Pipeline Regression Suite', () => {
     const origGroq = process.env.GROQ_API_KEY;
 
     try {
+      clearSarvamQuotaCooldown();
       process.env.SARVAM_API_KEY = 'sk_test_sarvam_key_12345';
       process.env.GEMINI_API_KEY = 'AIzaTestGeminiKey12345';
       delete process.env.GROQ_API_KEY;
 
-      // Mock Sarvam TTS 402 -> fail open to empty Buffer (browser SpeechSynthesis fallback)
-      global.fetch = (async () =>
-        new Response(
+      // Mock Sarvam TTS 402 -> fail open to empty Buffer (browser SpeechSynthesis fallback) & warm cooldown
+      let sarvamTtsHits = 0;
+      global.fetch = (async () => {
+        sarvamTtsHits++;
+        return new Response(
           JSON.stringify({ error: { message: 'No credits available.', code: 'insufficient_quota_error' } }),
           { status: 402, headers: { 'Content-Type': 'application/json' } }
-        )) as any;
+        );
+      }) as any;
 
       const tts = new SarvamTTSProvider({ apiKey: 'sk_test_sarvam_key_12345' });
       const ttsBuf = await tts.synthesizeSpeech('ನಮಸ್ಕಾರ', { languageCode: 'kn-IN' });
       assert.equal(ttsBuf.length, 0);
+      const ttsBufCached = await tts.synthesizeSpeech('ಎದೆ ನೋವು', { languageCode: 'kn-IN' });
+      assert.equal(ttsBufCached.length, 0);
+      assert.equal(sarvamTtsHits, 1, 'Second TTS chunk should skip dead 402 roundtrip during cooldown');
 
-      // Mock Sarvam STT 402 -> GeminiSTT accurately transcribes Kannada without requiring GROQ_API_KEY
-      let geminiCalled = false;
+      // Mock Sarvam STT 402 -> GeminiSTT 503 failover to gemini-3.5-flash-lite without requiring GROQ_API_KEY
+      clearSarvamQuotaCooldown();
+      let geminiAttemptedModels: string[] = [];
+      let sarvamSttHits = 0;
       global.fetch = (async (url: string | URL) => {
         const u = String(url);
         if (u.includes('api.sarvam.ai/speech-to-text')) {
+          sarvamSttHits++;
           return new Response(
             JSON.stringify({ error: { message: 'No credits available.', code: 'insufficient_quota_error' } }),
             { status: 402, headers: { 'Content-Type': 'application/json' } }
           );
         }
         if (u.includes('generativelanguage.googleapis.com')) {
-          geminiCalled = true;
+          geminiAttemptedModels.push(u);
+          if (u.includes('gemini-3-flash-preview')) {
+            return new Response(JSON.stringify({ error: { code: 503, message: 'High demand' } }), {
+              status: 503,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
           return new Response(
             JSON.stringify({
               candidates: [{ content: { parts: [{ text: 'ನನಗೆ ಎದೆ ನೋವು ಬರುತ್ತಿದೆ.' }] } }],
@@ -197,12 +214,55 @@ describe('Voice AI Core Pipeline Regression Suite', () => {
       const res = await transcribePost(req);
       assert.equal(res.status, 200);
       const body = (await res.json()) as any;
-      assert.equal(geminiCalled, true);
+      assert.equal(sarvamSttHits, 1, 'Route should use cooldown instead of hitting Sarvam 402 twice');
+      assert.ok(geminiAttemptedModels.length >= 2, 'Should fall back across Gemini models on 503');
       assert.equal(body.provider, 'GeminiSTT');
       assert.equal(body.languageCode, 'kn-IN');
       assert.equal(body.text, 'ನನಗೆ ಎದೆ ನೋವು ಬರುತ್ತಿದೆ.');
       assert.equal(body.sarvamQuotaExhausted, true);
     } finally {
+      clearSarvamQuotaCooldown();
+      global.fetch = originalFetch;
+      if (origSarvam === undefined) delete process.env.SARVAM_API_KEY;
+      else process.env.SARVAM_API_KEY = origSarvam;
+      if (origGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = origGemini;
+      if (origGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = origGroq;
+    }
+  });
+
+  it('rejects cross-script or Icelandic Groq Whisper hallucinations and returns clean browser fallback', async () => {
+    const originalFetch = global.fetch;
+    const origSarvam = process.env.SARVAM_API_KEY;
+    const origGemini = process.env.GEMINI_API_KEY;
+    const origGroq = process.env.GROQ_API_KEY;
+
+    try {
+      clearSarvamQuotaCooldown();
+      delete process.env.SARVAM_API_KEY;
+      delete process.env.GEMINI_API_KEY;
+      process.env.GROQ_API_KEY = 'gsk_test_groq_key_12345';
+
+      global.fetch = (async () =>
+        new Response(JSON.stringify({ text: 'நனக்கு எதே நோவு பருத்திலே' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })) as any;
+
+      const fd = new FormData();
+      fd.append('file', new Blob([new Uint8Array(400)], { type: 'audio/webm' }), 'speech.webm');
+      fd.append('languageCode', 'kn-IN');
+      const res = await transcribePost(
+        new Request('http://localhost/api/voice/transcribe', { method: 'POST', body: fd })
+      );
+      assert.equal(res.status, 200);
+      const data = (await res.json()) as any;
+      assert.equal(data.text, '');
+      assert.equal(data.provider, 'browser_fallback');
+      assert.equal(data.useBrowserFallback, true);
+    } finally {
+      clearSarvamQuotaCooldown();
       global.fetch = originalFetch;
       if (origSarvam === undefined) delete process.env.SARVAM_API_KEY;
       else process.env.SARVAM_API_KEY = origSarvam;

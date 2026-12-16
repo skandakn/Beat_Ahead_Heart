@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { GeminiProvider } from "@/core/providers/llm/gemini-provider";
+import { buildMultilingualInstruction } from "@/core/utils/language-detect";
 
 interface ChatRequestBody {
   messages: Array<{ role: "user" | "assistant"; content: string }>;
@@ -21,6 +22,7 @@ interface ChatRequestBody {
     baselineISI?: number;
     trend?: string;
   };
+  languageCode?: string;
 }
 
 function buildVitalSystemPrompt(vitals?: ChatRequestBody["vitals"], isiContext?: ChatRequestBody["isiContext"]): string {
@@ -56,14 +58,15 @@ BEHAVIORAL GUIDELINES:
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as ChatRequestBody;
-    const { messages, vitals, isiContext } = body;
+    const { messages, vitals, isiContext, languageCode } = body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "Missing or invalid messages." }, { status: 400 });
     }
 
     const lastUserMessage = messages[messages.length - 1]?.content ?? "";
-    const systemPrompt = buildVitalSystemPrompt(vitals, isiContext);
+    const langInstruction = buildMultilingualInstruction(lastUserMessage, languageCode);
+    const systemPrompt = `${buildVitalSystemPrompt(vitals, isiContext)}\n\n${langInstruction}`;
 
     try {
       const provider = new GeminiProvider();
@@ -130,6 +133,7 @@ Your Google Fit biomarkers demonstrate stable autonomic and hemodynamic balance.
 
       return NextResponse.json({
         response: fallback,
+        responseText: fallback,
         source: "calibrated_fallback",
       });
     }

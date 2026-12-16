@@ -14,8 +14,14 @@ import {
   MessageSquare,
   Sparkles,
   Mic,
+  Volume2,
+  VolumeX,
+  Square,
 } from "lucide-react";
 import { useVoiceInput } from "@/lib/voice/useVoiceInput";
+import { useAgentVoiceOutput } from "@/lib/voice/useAgentVoiceOutput";
+import { useI18n } from "@/lib/i18n/I18nProvider";
+import { localeToBcp47 } from "@/core/utils/language-detect";
 
 interface VitalChatMessage {
   id: string;
@@ -44,6 +50,9 @@ const QUICK_PROMPTS = [
 ];
 
 export function VitalAIChat() {
+  const { language } = useI18n();
+  const appBcp47 = localeToBcp47(language);
+  const detectedLangRef = useRef<string | undefined>(undefined);
   const { googleFitVitals } = useFitRest();
   const { baseline, currentScore } = useSimulation();
 
@@ -72,10 +81,24 @@ How can I help you interpret your physiological biomarkers today?`,
     errorMessage: micError,
     toggleListening,
   } = useVoiceInput({
-    onTranscript: (spokenText) => {
+    lang: language === "en" ? "unknown" : appBcp47,
+    onTranscript: (spokenText, detectedLang) => {
+      if (detectedLang && detectedLang !== "unknown" && detectedLang !== "auto") {
+        detectedLangRef.current = detectedLang;
+      }
       setInput((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
     },
   });
+
+  const {
+    voiceEnabled,
+    toggleVoice,
+    isSpeaking,
+    isSynthesizing,
+    speakingMessageId,
+    speakMessage,
+    stopSpeaking,
+  } = useAgentVoiceOutput({ languageCode: appBcp47 });
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -110,6 +133,7 @@ How can I help you interpret your physiological biomarkers today?`,
             baselineISI: baseline.isi ?? 32,
             trend: currentScore?.trend ?? "stable",
           },
+          languageCode: detectedLangRef.current || appBcp47,
         }),
       });
 
@@ -126,6 +150,9 @@ How can I help you interpret your physiological biomarkers today?`,
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
+      if (voiceEnabled) {
+        void speakMessage(assistantMsg.content, assistantMsg.id, detectedLangRef.current || appBcp47);
+      }
     } catch {
       setMessages((prev) => [
         ...prev,
@@ -158,24 +185,40 @@ How can I help you interpret your physiological biomarkers today?`,
               </p>
             </div>
           </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() =>
-              setMessages([
-                {
-                  id: `reset-${Date.now()}`,
-                  role: "assistant",
-                  content: "Chat cleared. What questions do you have about your heart health and Google Fit vitals?",
-                  timestamp: Date.now(),
-                },
-              ])
-            }
-            className="text-xs text-navy-500 hover:text-navy-900 h-8"
-          >
-            <RefreshCw className="w-3.5 h-3.5 mr-1" />
-            Reset
-          </Button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleVoice}
+              title={voiceEnabled ? "Mute Sarvam AI voice replies" : "Enable Sarvam AI voice replies"}
+              className={cn(
+                "flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors",
+                voiceEnabled
+                  ? "bg-red-50 text-red-700 border-red-200"
+                  : "bg-navy-50 text-navy-400 border-navy-200"
+              )}
+            >
+              {voiceEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
+              {voiceEnabled ? "Voice On" : "Voice Off"}
+            </button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() =>
+                setMessages([
+                  {
+                    id: `reset-${Date.now()}`,
+                    role: "assistant",
+                    content: "Chat cleared. What questions do you have about your heart health and Google Fit vitals?",
+                    timestamp: Date.now(),
+                  },
+                ])
+              }
+              className="text-xs text-navy-500 hover:text-navy-900 h-8"
+            >
+              <RefreshCw className="w-3.5 h-3.5 mr-1" />
+              Reset
+            </Button>
+          </div>
         </div>
       </CardHeader>
 
@@ -208,15 +251,39 @@ How can I help you interpret your physiological biomarkers today?`,
                   <HeartPulse className="h-3.5 w-3.5" />
                 </div>
               )}
-              <div
-                className={cn(
-                  "rounded-2xl px-3.5 py-2.5 max-w-[85%] whitespace-pre-wrap leading-relaxed text-xs sm:text-sm",
-                  m.role === "user"
-                    ? "bg-navy-900 text-white rounded-br-xs"
-                    : "bg-navy-50 text-navy-900 border border-navy-100 rounded-bl-xs"
+              <div className="max-w-[85%] space-y-1">
+                <div
+                  className={cn(
+                    "rounded-2xl px-3.5 py-2.5 whitespace-pre-wrap leading-relaxed text-xs sm:text-sm",
+                    m.role === "user"
+                      ? "bg-navy-900 text-white rounded-br-xs"
+                      : "bg-navy-50 text-navy-900 border border-navy-100 rounded-bl-xs"
+                  )}
+                >
+                  {m.content}
+                </div>
+                {m.role === "assistant" && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      isSpeaking && speakingMessageId === m.id
+                        ? stopSpeaking()
+                        : void speakMessage(m.content, m.id)
+                    }
+                    className="inline-flex items-center gap-1 text-[10px] text-navy-400 hover:text-red-600 transition-colors pl-1"
+                  >
+                    {isSpeaking && speakingMessageId === m.id ? (
+                      <>
+                        <Square className="h-2.5 w-2.5 fill-current" />{" "}
+                        {isSynthesizing ? "Preparing audio..." : "Stop"}
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-2.5 w-2.5" /> Listen
+                      </>
+                    )}
+                  </button>
                 )}
-              >
-                {m.content}
               </div>
               {m.role === "user" && (
                 <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-navy-200 text-navy-700 font-bold text-xs mt-0.5">

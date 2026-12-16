@@ -2,7 +2,42 @@ import { NextResponse } from 'next/server';
 import { GroqWhisperProvider } from '@/core/providers/stt/groq-whisper-provider';
 import { SarvamSTTProvider } from '@/core/providers/stt/sarvam-stt-provider';
 import { GeminiSTTProvider } from '@/core/providers/stt/gemini-stt-provider';
-import { isSarvamSupportedLanguage } from '@/core/utils/language-detect';
+import {
+  detectLanguageCodeFromText,
+  isSarvamSupportedLanguage,
+} from '@/core/utils/language-detect';
+
+function scriptGroupForLang(lang?: string): string | undefined {
+  if (!lang) return undefined;
+  const code = lang.toLowerCase();
+  if (code.startsWith('kn')) return 'kannada';
+  if (code.startsWith('ml')) return 'malayalam';
+  if (code.startsWith('ta')) return 'tamil';
+  if (code.startsWith('te')) return 'telugu';
+  if (code.startsWith('hi') || code.startsWith('mr')) return 'devanagari';
+  if (code.startsWith('bn')) return 'bengali';
+  if (code.startsWith('gu')) return 'gujarati';
+  if (code.startsWith('ur') || code.startsWith('ar')) return 'arabic';
+  return undefined;
+}
+
+function isCorruptedGroqTranscript(text: string, hint?: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  // Whisper occasionally hallucinates Icelandic characters (þ/ð) or video subtitle boilerplate on Indic audio
+  if (/[þðÞÐ]/.test(trimmed)) return true;
+  if (/^(thank you for watching|thanks for watching|subtitles by|mbc\s+뉴스)/i.test(trimmed)) {
+    return true;
+  }
+  const expectedGroup =
+    hint && hint !== 'auto' && hint !== 'unknown' ? scriptGroupForLang(hint) : undefined;
+  const detectedLang = detectLanguageCodeFromText(trimmed);
+  const detectedGroup = scriptGroupForLang(detectedLang);
+  if (expectedGroup && detectedGroup && expectedGroup !== detectedGroup) {
+    return true;
+  }
+  return false;
+}
 
 function inferAudioEncoding(file: Blob): 'wav' | 'mp3' | 'mp4' | 'ogg' | 'webm' {
   const mime = (file.type || '').toLowerCase();
@@ -95,7 +130,7 @@ export async function POST(request: Request) {
       }
     }
 
-    // 3. Optional Legacy Fallback: Groq Whisper ONLY when explicitly configured
+    // 3. Optional Legacy Fallback: Groq Whisper ONLY when explicitly configured & non-corrupted
     if (hasValidKey(process.env.GROQ_API_KEY)) {
       try {
         const groq = new GroqWhisperProvider();
@@ -104,14 +139,17 @@ export async function POST(request: Request) {
           sampleRate: 16000,
           languageCode: normalizedHint,
         });
-        return NextResponse.json({
-          text: result.text,
-          isFinal: result.isFinal,
-          durationMs: result.durationMs,
-          languageCode: result.detectedLanguage,
-          provider: groq.name,
-          sarvamQuotaExhausted,
-        });
+        if (!isCorruptedGroqTranscript(result.text, normalizedHint)) {
+          return NextResponse.json({
+            text: result.text,
+            isFinal: result.isFinal,
+            durationMs: result.durationMs,
+            languageCode: result.detectedLanguage || normalizedHint,
+            provider: groq.name,
+            sarvamQuotaExhausted,
+          });
+        }
+        console.warn('[Transcribe API] Rejected mismatched/hallucinated Groq Whisper transcript for', normalizedHint || 'auto');
       } catch (groqErr: any) {
         console.warn('[Transcribe API] Groq Whisper fallback error:', groqErr?.message);
       }

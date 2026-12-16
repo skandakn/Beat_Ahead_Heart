@@ -94,6 +94,7 @@ export class GroqWhisperProvider implements SpeechToTextProvider {
           'Content-Type': `multipart/form-data; boundary=${boundary}`,
         },
         body: fullBody,
+        signal: AbortSignal.timeout(6000),
       });
 
       if (!response.ok) {

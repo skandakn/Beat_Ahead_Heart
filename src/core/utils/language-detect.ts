@@ -131,3 +131,36 @@ export function getLanguageDisplayName(code?: string): string | undefined {
   if (!code || code === 'auto' || code === 'unknown') return undefined;
   return LANGUAGE_LABELS[code] || code;
 }
+
+const APP_LOCALE_TO_BCP47: Record<string, string> = {
+  en: 'en-IN',
+  hi: 'hi-IN',
+  kn: 'kn-IN',
+  ta: 'ta-IN',
+  te: 'te-IN',
+  ur: 'ur-IN',
+};
+
+export function localeToBcp47(locale?: string): string {
+  if (!locale) return 'en-IN';
+  return APP_LOCALE_TO_BCP47[locale] || locale;
+}
+
+export function buildMultilingualInstruction(
+  userMessage: string,
+  requestedLang?: string
+): string {
+  const detectedFromText = detectLanguageCodeFromText(userMessage);
+  const effectiveLang =
+    detectedFromText ||
+    (requestedLang && requestedLang !== 'auto' && requestedLang !== 'unknown'
+      ? requestedLang
+      : undefined);
+
+  if (!effectiveLang || effectiveLang.startsWith('en')) {
+    return 'LANGUAGE RULE: Respond in clear, natural English. If the user writes in another language in a follow-up turn, seamlessly match their language.';
+  }
+
+  const label = getLanguageDisplayName(effectiveLang) || effectiveLang;
+  return `MULTILINGUAL RULE: The user is communicating in ${label} (${effectiveLang}). You MUST respond entirely in natural, conversational ${label} using its native script (avoid mixing English unless referring to standard units like BPM, mmHg, SpO2, or ISI). Keep sentences concise and clear for voice playback.`;
+}

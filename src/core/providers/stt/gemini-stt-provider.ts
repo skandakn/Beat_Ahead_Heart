@@ -68,44 +68,59 @@ export class GeminiSTTProvider implements SpeechToTextProvider {
         : undefined;
     const explicitLangName = getLanguageDisplayName(explicitLang);
 
-    const instruction = explicitLang && explicitLangName
-      ? `Transcribe this spoken audio verbatim in ${explicitLangName} (${explicitLang}) using its native script. Output ONLY the exact transcribed text and nothing else. If silence or unintelligible noise, output an empty string.`
-      : `Listen carefully to the spoken phonemes and transcribe verbatim in the EXACT original language script. Distinguish Dravidian languages carefully—especially Kannada (ಕನ್ನಡ) vs Malayalam (മലയാളം) vs Tamil (தமிழ்) vs Telugu (తెలుగు)—as well as Hindi/Marathi and English. Output ONLY the exact transcribed text and nothing else.`;
+    const basePrompt =
+      explicitLang && explicitLangName
+        ? `Transcribe ALL spoken words in this audio completely verbatim in ${explicitLangName} (${explicitLang}) using its native script. Do not stop after the first word. Output ONLY the exact transcribed text and nothing else. If silence or unintelligible noise, output an empty string.`
+        : `Listen to the entire audio clip and transcribe ALL spoken words completely verbatim in the EXACT original language script. Distinguish Dravidian languages carefully—especially Kannada (ಕನ್ನಡ) vs Malayalam (മലയാളം) vs Tamil (தமிழ்) vs Telugu (తెలుగు)—as well as Hindi/Marathi and English. Do not stop after the first word. Output ONLY the exact transcribed text and nothing else.`;
 
-    const models = ['gemini-3.1-flash-lite', 'gemini-3-flash-preview'];
+    const candidates: Array<{
+      model: string;
+      timeoutMs: number;
+      thinkingLevel?: 'minimal';
+      maxOutputTokens: number;
+    }> = [
+      { model: 'gemini-3-flash-preview', timeoutMs: 5500, thinkingLevel: 'minimal', maxOutputTokens: 250 },
+      { model: 'gemini-3.1-flash-lite', timeoutMs: 4500, maxOutputTokens: 250 },
+      { model: 'gemini-3.5-flash-lite', timeoutMs: 5000, maxOutputTokens: 300 },
+    ];
     let lastError: Error | null = null;
 
-    for (const model of models) {
+    for (const candidate of candidates) {
       const generationConfig: Record<string, unknown> = {
         temperature: 0,
-        maxOutputTokens: 200,
+        maxOutputTokens: candidate.maxOutputTokens,
       };
-      if (!model.includes('flash-lite')) {
-        generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+      if (candidate.thinkingLevel) {
+        generationConfig.thinkingConfig = { thinkingLevel: candidate.thinkingLevel };
       }
 
       try {
-        const res = await fetch(`${this.baseUrl}/models/${model}:generateContent?key=${this.apiKey}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(8000),
-          body: JSON.stringify({
-            contents: [
-              {
-                role: 'user',
-                parts: [
-                  { text: instruction },
-                  { inlineData: { mimeType, data: base64Audio } },
-                ],
-              },
-            ],
-            generationConfig,
-          }),
-        });
+        const res = await fetch(
+          `${this.baseUrl}/models/${candidate.model}:generateContent?key=${this.apiKey}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(candidate.timeoutMs),
+            body: JSON.stringify({
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { text: basePrompt },
+                    { inlineData: { mimeType, data: base64Audio } },
+                  ],
+                },
+              ],
+              generationConfig,
+            }),
+          }
+        );
 
         if (!res.ok) {
           const errText = await res.text().catch(() => '');
-          lastError = new Error(`Gemini STT (${model}) returned ${res.status}: ${errText.slice(0, 180)}`);
+          lastError = new Error(
+            `Gemini STT (${candidate.model}) returned ${res.status}: ${errText.slice(0, 180)}`
+          );
           continue;
         }
 
