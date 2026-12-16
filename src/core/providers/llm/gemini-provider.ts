@@ -40,6 +40,7 @@ export class GeminiProvider implements LLMProvider {
     const modelPool = [
       'gemini-3.1-flash-lite',
       'gemini-3-flash-preview',
+      'gemini-3.5-flash-lite',
       preferredConfigured,
     ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
@@ -63,7 +64,7 @@ export class GeminiProvider implements LLMProvider {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(modelBody),
-          signal: AbortSignal.timeout(7000),
+          signal: AbortSignal.timeout(10000),
         });
 
         if (response.ok) {
@@ -143,11 +144,12 @@ export class GeminiProvider implements LLMProvider {
               max_tokens: maxTokens,
               temperature: 0.5,
             }),
-            signal: AbortSignal.timeout(9000),
+            signal: AbortSignal.timeout(15000),
           });
           if (sarvamRes.ok) {
             const sJson = (await sarvamRes.json()) as any;
-            const reply = sJson.choices?.[0]?.message?.content?.trim();
+            const rawReply = sJson.choices?.[0]?.message?.content || '';
+            const reply = rawReply.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
             if (reply) {
               return {
                 candidates: [{ content: { parts: [{ text: reply }] } }],
@@ -229,6 +231,7 @@ export class GeminiProvider implements LLMProvider {
     const modelPool = [
       'gemini-3.1-flash-lite',
       'gemini-3-flash-preview',
+      'gemini-3.5-flash-lite',
       preferredConfigured,
     ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 

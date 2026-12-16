@@ -9,6 +9,7 @@ import {
 } from '../src/core/utils/language-detect';
 import { cleanTextForTTS, SentenceChunker } from '../src/core/utils/sentence-chunker';
 import { extractCardiacFindings } from '../src/core/extraction/deterministic-extractor';
+import { generateEmergencyCardiacFallback } from '../src/core/extraction/cardiac-clinical-brain';
 import { cardiacTools } from '../src/core/default-agent';
 import { SarvamTTSProvider } from '../src/core/providers/tts/sarvam-tts-provider';
 import { SarvamSTTProvider } from '../src/core/providers/stt/sarvam-stt-provider';
@@ -261,6 +262,12 @@ describe('Voice AI Core Pipeline Regression Suite', () => {
       assert.equal(data.text, '');
       assert.equal(data.provider, 'browser_fallback');
       assert.equal(data.useBrowserFallback, true);
+
+      const knFallback = generateEmergencyCardiacFallback('ನನಗೆ ಎದೆ ನೋವು ಬರುತ್ತಿದೆ', {
+        messages: [{ role: 'user', content: 'ನನಗೆ ಎದೆ ನೋವು ಬರುತ್ತಿದೆ' }],
+        systemInstruction: 'Respond in Kannada (kn-IN)',
+      });
+      assert.match(knFallback.text, /[\u0C80-\u0CFF]/, 'Emergency fallback must remain in Kannada script');
     } finally {
       clearSarvamQuotaCooldown();
       global.fetch = originalFetch;
