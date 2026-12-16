@@ -11,17 +11,17 @@ import {
   HeartPulse,
   User,
   RefreshCw,
-  MessageSquare,
   Sparkles,
   Mic,
   Volume2,
-  VolumeX,
   Square,
 } from "lucide-react";
-import { useVoiceInput } from "@/lib/voice/useVoiceInput";
-import { useAgentVoiceOutput } from "@/lib/voice/useAgentVoiceOutput";
+import { useAgentVoiceChat } from "@/lib/voice/useAgentVoiceChat";
+import {
+  AgentVoiceHeaderControls,
+  AgentVoiceStatusBanner,
+} from "@/components/voice/AgentVoiceControls";
 import { useI18n } from "@/lib/i18n/I18nProvider";
-import { localeToBcp47 } from "@/core/utils/language-detect";
 
 interface VitalChatMessage {
   id: string;
@@ -51,8 +51,6 @@ const QUICK_PROMPTS = [
 
 export function VitalAIChat() {
   const { language } = useI18n();
-  const appBcp47 = localeToBcp47(language);
-  const detectedLangRef = useRef<string | undefined>(undefined);
   const { googleFitVitals } = useFitRest();
   const { baseline, currentScore } = useSimulation();
 
@@ -75,38 +73,24 @@ How can I help you interpret your physiological biomarkers today?`,
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const {
-    isListening,
-    isTranscribing,
-    errorMessage: micError,
-    toggleListening,
-  } = useVoiceInput({
-    lang: language === "en" ? "unknown" : appBcp47,
-    onTranscript: (spokenText, detectedLang) => {
-      if (detectedLang && detectedLang !== "unknown" && detectedLang !== "auto") {
-        detectedLangRef.current = detectedLang;
-      }
-      setInput((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
-    },
-  });
-
-  const {
-    voiceEnabled,
-    toggleVoice,
-    isSpeaking,
-    isSynthesizing,
-    speakingMessageId,
-    speakMessage,
-    stopSpeaking,
-  } = useAgentVoiceOutput({ languageCode: appBcp47 });
-
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, loading]);
 
-  const sendMessage = async (text: string) => {
+  const voiceChat = useAgentVoiceChat({
+    uiLocale: language,
+    isLoading: loading,
+    recentAssistantMessages: messages
+      .filter((m) => m.role === "assistant")
+      .slice(-4)
+      .map((m) => m.content),
+    onSubmitSpokenText: (spokenText, effectiveLang) =>
+      sendMessage(spokenText, effectiveLang),
+  });
+
+  const sendMessage = async (text: string, languageOverride?: string) => {
     if (!text.trim() || loading) return;
 
     const userMsg: VitalChatMessage = {
@@ -133,7 +117,7 @@ How can I help you interpret your physiological biomarkers today?`,
             baselineISI: baseline.isi ?? 32,
             trend: currentScore?.trend ?? "stable",
           },
-          languageCode: detectedLangRef.current || appBcp47,
+          languageCode: languageOverride || voiceChat.getEffectiveLanguage(),
         }),
       });
 
@@ -150,19 +134,16 @@ How can I help you interpret your physiological biomarkers today?`,
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
-      if (voiceEnabled) {
-        void speakMessage(assistantMsg.content, assistantMsg.id, detectedLangRef.current || appBcp47);
-      }
+      voiceChat.handleAssistantReply(assistantMsg.content, assistantMsg.id);
     } catch {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `msg-${Date.now()}-err`,
-          role: "assistant",
-          content: "I could not reach the server just now. Your vitals remain healthy and stable according to your Google Fit records.",
-          timestamp: Date.now(),
-        },
-      ]);
+      const fallbackMsg: VitalChatMessage = {
+        id: `msg-${Date.now()}-err`,
+        role: "assistant",
+        content: "I could not reach the server just now. Your vitals remain healthy and stable according to your Google Fit records.",
+        timestamp: Date.now(),
+      };
+      setMessages((prev) => [...prev, fallbackMsg]);
+      voiceChat.handleAssistantReply(fallbackMsg.content, fallbackMsg.id);
     } finally {
       setLoading(false);
     }
@@ -171,7 +152,7 @@ How can I help you interpret your physiological biomarkers today?`,
   return (
     <Card className="border border-navy-100 bg-white shadow-card overflow-hidden">
       <CardHeader className="bg-navy-50/50 border-b border-navy-100 px-4 py-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-red-600 text-white shadow-xs">
               <HeartPulse className="h-4 w-4" />
@@ -185,25 +166,21 @@ How can I help you interpret your physiological biomarkers today?`,
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleVoice}
-              title={voiceEnabled ? "Mute Sarvam AI voice replies" : "Enable Sarvam AI voice replies"}
-              className={cn(
-                "flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors",
-                voiceEnabled
-                  ? "bg-red-50 text-red-700 border-red-200"
-                  : "bg-navy-50 text-navy-400 border-navy-200"
-              )}
-            >
-              {voiceEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
-              {voiceEnabled ? "Voice On" : "Voice Off"}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AgentVoiceHeaderControls
+              voiceLanguage={voiceChat.voiceLanguage}
+              onChangeVoiceLanguage={voiceChat.changeVoiceLanguage}
+              isVoiceCallActive={voiceChat.isVoiceCallActive}
+              onToggleVoiceCall={voiceChat.toggleVoiceCall}
+              voiceEnabled={voiceChat.voiceEnabled}
+              onToggleVoice={voiceChat.toggleVoice}
+              accentActiveClass="bg-red-50 text-red-700 border-red-200"
+            />
             <Button
               size="sm"
               variant="ghost"
-              onClick={() =>
+              onClick={() => {
+                voiceChat.stopSpeaking();
                 setMessages([
                   {
                     id: `reset-${Date.now()}`,
@@ -211,8 +188,8 @@ How can I help you interpret your physiological biomarkers today?`,
                     content: "Chat cleared. What questions do you have about your heart health and Google Fit vitals?",
                     timestamp: Date.now(),
                   },
-                ])
-              }
+                ]);
+              }}
               className="text-xs text-navy-500 hover:text-navy-900 h-8"
             >
               <RefreshCw className="w-3.5 h-3.5 mr-1" />
@@ -229,7 +206,10 @@ How can I help you interpret your physiological biomarkers today?`,
             <button
               key={p.label}
               type="button"
-              onClick={() => sendMessage(p.text)}
+              onClick={() => {
+                voiceChat.prepareAudio();
+                void sendMessage(p.text);
+              }}
               disabled={loading}
               className="inline-flex items-center gap-1 rounded-full border border-navy-200 bg-white px-2.5 py-1 text-xs font-medium text-navy-700 hover:bg-navy-50 hover:border-navy-300 transition-colors"
             >
@@ -266,16 +246,20 @@ How can I help you interpret your physiological biomarkers today?`,
                   <button
                     type="button"
                     onClick={() =>
-                      isSpeaking && speakingMessageId === m.id
-                        ? stopSpeaking()
-                        : void speakMessage(m.content, m.id)
+                      voiceChat.isSpeaking && voiceChat.speakingMessageId === m.id
+                        ? voiceChat.stopSpeaking()
+                        : void voiceChat.speakMessage(
+                            m.content,
+                            m.id,
+                            voiceChat.getEffectiveLanguage()
+                          )
                     }
                     className="inline-flex items-center gap-1 text-[10px] text-navy-400 hover:text-red-600 transition-colors pl-1"
                   >
-                    {isSpeaking && speakingMessageId === m.id ? (
+                    {voiceChat.isSpeaking && voiceChat.speakingMessageId === m.id ? (
                       <>
                         <Square className="h-2.5 w-2.5 fill-current" />{" "}
-                        {isSynthesizing ? "Preparing audio..." : "Stop"}
+                        {voiceChat.isSynthesizing ? "Preparing audio..." : "Stop"}
                       </>
                     ) : (
                       <>
@@ -306,51 +290,66 @@ How can I help you interpret your physiological biomarkers today?`,
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            sendMessage(input);
+            voiceChat.prepareAudio();
+            void sendMessage(input);
           }}
-          className="flex flex-col gap-1.5 pt-2 border-t border-navy-100"
+          className="flex flex-col gap-2 pt-2 border-t border-navy-100"
         >
-          {micError && (
-            <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-md">
-              {micError}
-            </div>
-          )}
+          <AgentVoiceStatusBanner
+            isVoiceCallActive={voiceChat.isVoiceCallActive}
+            isListening={voiceChat.isListening}
+            isTranscribing={voiceChat.isTranscribing}
+            isLoading={loading}
+            isSpeaking={voiceChat.isSpeaking}
+            isSynthesizing={voiceChat.isSynthesizing}
+            micAudioLevel={voiceChat.micAudioLevel}
+            micError={voiceChat.micError}
+            onSubmitNow={voiceChat.submitNow}
+            onStopSpeaking={voiceChat.stopSpeaking}
+            onEndVoiceCall={voiceChat.endVoiceCall}
+            onClearMicError={voiceChat.clearMicError}
+          />
           <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="outline"
               size="icon"
-              onClick={toggleListening}
+              disabled={voiceChat.isTranscribing}
+              onClick={voiceChat.handleMicClick}
               className={cn(
                 "h-9 w-9 shrink-0 transition-all rounded-lg",
-                isListening
+                voiceChat.isListening
                   ? "bg-red-600 text-white border-red-600 animate-pulse ring-2 ring-red-300 hover:bg-red-700 hover:text-white"
-                  : isTranscribing
+                  : voiceChat.isTranscribing
                   ? "bg-amber-100 text-amber-800 border-amber-300 animate-pulse"
+                  : voiceChat.isSpeaking
+                  ? "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
                   : "border-navy-200 text-navy-600 hover:bg-navy-50"
               )}
               title={
-                isListening
-                  ? "Listening... Click to stop"
-                  : isTranscribing
-                  ? "Transcribing voice..."
-                  : "Click to speak your question (Voice Input)"
+                voiceChat.isListening
+                  ? "Listening... speaks auto-send on pause, or click to send now"
+                  : voiceChat.isTranscribing
+                  ? "Transcribing voice with Sarvam AI..."
+                  : voiceChat.isSpeaking
+                  ? "Speaking... click to interrupt and speak"
+                  : "Tap to speak (auto-sends & replies with Sarvam voice)"
               }
             >
-              <Mic className={cn("h-4 w-4", isListening && "animate-pulse")} />
+              <Mic className={cn("h-4 w-4", voiceChat.isListening && "animate-pulse")} />
             </Button>
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={
-                isListening
-                  ? "🎙️ Listening... speak your question now"
-                  : isTranscribing
-                  ? "Transcribing your voice with AI..."
-                  : "Ask about your heart rate, BP, SpO2, or ISI..."
+                voiceChat.isListening
+                  ? "🎙️ Listening... auto-sends when you pause"
+                  : voiceChat.isTranscribing
+                  ? "Transcribing voice with Sarvam AI..."
+                  : "Ask or speak about HR, BP, SpO2, or ISI in any language..."
               }
-              disabled={loading || isTranscribing}
+              disabled={loading || voiceChat.isTranscribing}
               className="flex-1 rounded-lg border border-navy-200 bg-white px-3 py-2 text-xs sm:text-sm text-navy-900 placeholder:text-navy-400 focus:outline-none focus:border-navy-500"
             />
             <Button

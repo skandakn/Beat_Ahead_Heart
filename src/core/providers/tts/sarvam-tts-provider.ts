@@ -103,7 +103,7 @@ export class SarvamTTSProvider implements TextToSpeechProvider {
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(requestBody),
-          signal: AbortSignal.timeout(9500),
+          signal: AbortSignal.timeout(15000),
         });
         if (response.status >= 500 && attempt === 0) {
           await new Promise((r) => setTimeout(r, 120));

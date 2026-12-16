@@ -93,7 +93,7 @@ export class SarvamSTTProvider implements SpeechToTextProvider {
             'api-subscription-key': this.apiKey,
           },
           body: buildFormData(),
-          signal: AbortSignal.timeout(12000),
+          signal: AbortSignal.timeout(15000),
         });
         if (response.status >= 500 && attempt === 0) {
           await new Promise((r) => setTimeout(r, 150));

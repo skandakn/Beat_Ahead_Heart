@@ -16,13 +16,14 @@ import {
   Sparkles,
   Mic,
   Volume2,
-  VolumeX,
   Square,
 } from "lucide-react";
-import { useVoiceInput } from "@/lib/voice/useVoiceInput";
-import { useAgentVoiceOutput } from "@/lib/voice/useAgentVoiceOutput";
+import { useAgentVoiceChat } from "@/lib/voice/useAgentVoiceChat";
+import {
+  AgentVoiceHeaderControls,
+  AgentVoiceStatusBanner,
+} from "@/components/voice/AgentVoiceControls";
 import { useI18n } from "@/lib/i18n/I18nProvider";
-import { localeToBcp47 } from "@/core/utils/language-detect";
 import type { NutriISIContext } from "@/lib/nutri/types";
 
 // ─── Quick-prompt chips ───────────────────────────────────────────────────────
@@ -95,53 +96,39 @@ function MessageBubble({
 
 export function NutriChat({ isiContext }: NutriChatProps) {
   const { language } = useI18n();
-  const appBcp47 = localeToBcp47(language);
-  const detectedLangRef = useRef<string | undefined>(undefined);
   const { messages, isLoading, error, sendMessage, clearMessages, clearError } =
     useNutri();
 
   const [input, setInput] = useState("");
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  const {
-    isListening,
-    isTranscribing,
-    errorMessage: micError,
-    toggleListening,
-  } = useVoiceInput({
-    lang: language === "en" ? "unknown" : appBcp47,
-    onTranscript: (spokenText, detectedLang) => {
-      if (detectedLang && detectedLang !== "unknown" && detectedLang !== "auto") {
-        detectedLangRef.current = detectedLang;
-      }
-      setInput((prev) => (prev ? `${prev} ${spokenText}` : spokenText));
-    },
+  const voiceChat = useAgentVoiceChat({
+    uiLocale: language,
+    isLoading,
+    recentAssistantMessages: messages
+      .filter((m) => m.role === "assistant")
+      .slice(-4)
+      .map((m) => m.content),
+    onSubmitSpokenText: (spokenText, effectiveLang) =>
+      sendMessage(spokenText, "chat", isiContext ?? undefined, effectiveLang),
   });
 
-  const {
-    voiceEnabled,
-    toggleVoice,
-    isSpeaking,
-    isSynthesizing,
-    speakingMessageId,
-    speakMessage,
-    stopSpeaking,
-  } = useAgentVoiceOutput({ languageCode: appBcp47 });
-
-  const lastSpokenIdRef = useRef<string | null>(null);
+  const { handleAssistantReply } = voiceChat;
+  const lastHandledIdRef = useRef<string | null>(
+    messages[messages.length - 1]?.id ?? "msg_init_nutri"
+  );
   useEffect(() => {
     const last = messages[messages.length - 1];
     if (
-      voiceEnabled &&
       last &&
       last.role === "assistant" &&
       last.id !== "msg_init_nutri" &&
-      last.id !== lastSpokenIdRef.current
+      last.id !== lastHandledIdRef.current
     ) {
-      lastSpokenIdRef.current = last.id;
-      void speakMessage(last.content, last.id, detectedLangRef.current || appBcp47);
+      lastHandledIdRef.current = last.id;
+      handleAssistantReply(last.content, last.id);
     }
-  }, [messages, voiceEnabled, speakMessage, appBcp47]);
+  }, [messages, handleAssistantReply]);
 
   // Auto-scroll to latest message
   useEffect(() => {
@@ -151,46 +138,54 @@ export function NutriChat({ isiContext }: NutriChatProps) {
   function handleSend(text?: string) {
     const msg = (text ?? input).trim();
     if (!msg || isLoading) return;
+    voiceChat.prepareAudio();
     setInput("");
-    sendMessage(msg, "chat", isiContext ?? undefined, detectedLangRef.current || appBcp47);
+    void sendMessage(
+      msg,
+      "chat",
+      isiContext ?? undefined,
+      voiceChat.getEffectiveLanguage()
+    );
   }
 
   function handleQuickPrompt(prompt: (typeof QUICK_PROMPTS)[number]) {
     if (isLoading) return;
-    sendMessage(
+    voiceChat.prepareAudio();
+    void sendMessage(
       prompt.text,
       "intent" in prompt ? prompt.intent : "chat",
       isiContext ?? undefined,
-      detectedLangRef.current || appBcp47
+      voiceChat.getEffectiveLanguage()
     );
+  }
+
+  function handleClear() {
+    voiceChat.stopSpeaking();
+    lastHandledIdRef.current = "msg_init_nutri";
+    clearMessages();
   }
 
   return (
     <Card className="flex flex-col h-full min-h-[520px]">
       <CardHeader className="pb-3 shrink-0">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-emerald-600" />
             <CardTitle className="text-sm">24/7 Beat Ahead Assistant</CardTitle>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleVoice}
-              title={voiceEnabled ? "Mute Sarvam AI voice replies" : "Enable Sarvam AI voice replies"}
-              className={cn(
-                "flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium border transition-colors",
-                voiceEnabled
-                  ? "bg-emerald-50 text-emerald-700 border-emerald-200"
-                  : "bg-navy-50 text-navy-400 border-navy-200"
-              )}
-            >
-              {voiceEnabled ? <Volume2 className="h-3 w-3" /> : <VolumeX className="h-3 w-3" />}
-              {voiceEnabled ? "Voice On" : "Voice Off"}
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <AgentVoiceHeaderControls
+              voiceLanguage={voiceChat.voiceLanguage}
+              onChangeVoiceLanguage={voiceChat.changeVoiceLanguage}
+              isVoiceCallActive={voiceChat.isVoiceCallActive}
+              onToggleVoiceCall={voiceChat.toggleVoiceCall}
+              voiceEnabled={voiceChat.voiceEnabled}
+              onToggleVoice={voiceChat.toggleVoice}
+              accentActiveClass="bg-emerald-50 text-emerald-700 border-emerald-200"
+            />
             {messages.length > 0 && (
               <button
-                onClick={clearMessages}
+                onClick={handleClear}
                 title="Clear conversation"
                 className="flex items-center gap-1 text-[11px] text-navy-400 hover:text-navy-600 transition-colors"
               >
@@ -246,16 +241,20 @@ export function NutriChat({ isiContext }: NutriChatProps) {
                   <button
                     type="button"
                     onClick={() =>
-                      isSpeaking && speakingMessageId === msg.id
-                        ? stopSpeaking()
-                        : void speakMessage(msg.content, msg.id)
+                      voiceChat.isSpeaking && voiceChat.speakingMessageId === msg.id
+                        ? voiceChat.stopSpeaking()
+                        : void voiceChat.speakMessage(
+                            msg.content,
+                            msg.id,
+                            voiceChat.getEffectiveLanguage()
+                          )
                     }
                     className="inline-flex items-center gap-1 text-[10px] text-navy-400 hover:text-emerald-600 transition-colors"
                   >
-                    {isSpeaking && speakingMessageId === msg.id ? (
+                    {voiceChat.isSpeaking && voiceChat.speakingMessageId === msg.id ? (
                       <>
                         <Square className="h-2.5 w-2.5 fill-current" />{" "}
-                        {isSynthesizing ? "Preparing audio..." : "Stop"}
+                        {voiceChat.isSynthesizing ? "Preparing audio..." : "Stop"}
                       </>
                     ) : (
                       <>
@@ -301,12 +300,20 @@ export function NutriChat({ isiContext }: NutriChatProps) {
           </div>
         )}
 
-        {/* Mic Error Banner */}
-        {micError && (
-          <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 px-3 py-1 rounded-lg">
-            {micError}
-          </div>
-        )}
+        <AgentVoiceStatusBanner
+          isVoiceCallActive={voiceChat.isVoiceCallActive}
+          isListening={voiceChat.isListening}
+          isTranscribing={voiceChat.isTranscribing}
+          isLoading={isLoading}
+          isSpeaking={voiceChat.isSpeaking}
+          isSynthesizing={voiceChat.isSynthesizing}
+          micAudioLevel={voiceChat.micAudioLevel}
+          micError={voiceChat.micError}
+          onSubmitNow={voiceChat.submitNow}
+          onStopSpeaking={voiceChat.stopSpeaking}
+          onEndVoiceCall={voiceChat.endVoiceCall}
+          onClearMicError={voiceChat.clearMicError}
+        />
 
         {/* ── Input row ───────────────────────────────────────────────── */}
         <div className="flex gap-2 pt-1 shrink-0 items-center">
@@ -314,24 +321,29 @@ export function NutriChat({ isiContext }: NutriChatProps) {
             type="button"
             variant="outline"
             size="icon"
-            onClick={toggleListening}
+            disabled={voiceChat.isTranscribing}
+            onClick={voiceChat.handleMicClick}
             className={cn(
               "rounded-xl shrink-0 h-10 w-10 transition-all",
-              isListening
+              voiceChat.isListening
                 ? "bg-red-600 text-white border-red-600 animate-pulse ring-2 ring-red-300 hover:bg-red-700 hover:text-white"
-                : isTranscribing
+                : voiceChat.isTranscribing
                 ? "bg-amber-100 text-amber-800 border-amber-300 animate-pulse"
+                : voiceChat.isSpeaking
+                ? "bg-emerald-50 text-emerald-700 border-emerald-300 hover:bg-emerald-100"
                 : "border-navy-200 text-navy-600 hover:bg-navy-50"
             )}
             title={
-              isListening
-                ? "Listening... Click to stop"
-                : isTranscribing
-                ? "Transcribing voice..."
-                : "Click to talk (Voice Input)"
+              voiceChat.isListening
+                ? "Listening... speaks auto-send on pause, or click to send now"
+                : voiceChat.isTranscribing
+                ? "Transcribing voice with Sarvam AI..."
+                : voiceChat.isSpeaking
+                ? "Speaking... click to interrupt and speak"
+                : "Tap to speak (auto-sends & replies with Sarvam voice)"
             }
           >
-            <Mic className={cn("h-4 w-4", isListening && "animate-pulse")} />
+            <Mic className={cn("h-4 w-4", voiceChat.isListening && "animate-pulse")} />
           </Button>
           <input
             type="text"
@@ -344,15 +356,15 @@ export function NutriChat({ isiContext }: NutriChatProps) {
               }
             }}
             placeholder={
-              isListening
-                ? "🎙️ Listening... speak now"
-                : isTranscribing
-                ? "Transcribing voice with AI..."
+              voiceChat.isListening
+                ? "🎙️ Listening... auto-sends when you pause"
+                : voiceChat.isTranscribing
+                ? "Transcribing voice with Sarvam AI..."
                 : isLoading
                 ? "Nutri Agent is thinking…"
-                : "Ask about nutrition or wellness…"
+                : "Ask or speak about nutrition in any language…"
             }
-            disabled={isLoading || isTranscribing}
+            disabled={isLoading || voiceChat.isTranscribing}
             className="flex-1 rounded-xl border border-navy-200 bg-white px-4 py-2.5 text-sm text-navy-900 placeholder:text-navy-400 focus:outline-none focus:ring-2 focus:ring-navy-900 disabled:opacity-50 disabled:cursor-not-allowed"
           />
           <Button

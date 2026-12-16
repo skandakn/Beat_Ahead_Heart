@@ -4,6 +4,23 @@ import type { ClinicalTelemetryContext } from '@/core/types/providers';
 
 export const VOICE_LANGUAGE_STORAGE_KEY = 'beatahead_voice_language';
 
+export const VOICE_LANGUAGES = [
+  { code: 'auto', label: 'Auto (All Languages)' },
+  { code: 'en-IN', label: 'English' },
+  { code: 'hi-IN', label: 'हिन्दी (Hindi)' },
+  { code: 'kn-IN', label: 'ಕನ್ನಡ (Kannada)' },
+  { code: 'ta-IN', label: 'தமிழ் (Tamil)' },
+  { code: 'te-IN', label: 'తెలుగు (Telugu)' },
+  { code: 'ml-IN', label: 'മലയാളം (Malayalam)' },
+  { code: 'bn-IN', label: 'বাংলা (Bengali)' },
+  { code: 'mr-IN', label: 'मराठी (Marathi)' },
+  { code: 'gu-IN', label: 'ગુજરાતી (Gujarati)' },
+  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (Punjabi)' },
+  { code: 'od-IN', label: 'ଓଡ଼ିଆ (Odia)' },
+  { code: 'es-ES', label: 'Español (Spanish)' },
+  { code: 'fr-FR', label: 'Français (French)' },
+] as const;
+
 const UI_LOCALE_TO_VOICE_LANG: Record<string, string> = {
   kn: 'kn-IN',
   hi: 'hi-IN',

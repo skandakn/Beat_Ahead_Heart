@@ -11,10 +11,43 @@ import {
 export interface UseAgentVoiceOutputOptions {
   languageCode?: string;
   defaultEnabled?: boolean;
+  onSpeechEnded?: () => void;
 }
 
-const SYNTHESIS_TIMEOUT_MS = 12000;
+const SYNTHESIS_TIMEOUT_MS = 16000;
 const MAX_CHUNK_CHARS = 280;
+const MAX_CLIENT_CLIP_CACHE = 80;
+
+// In-memory client audio clip cache for instant replay / repeated phrases (inspired by saathi-ai-call-guard)
+const clientClipCache = new Map<string, Blob>();
+
+function splitOversizedClause(clause: string, limit: number): string[] {
+  if (clause.length <= limit) return [clause];
+  const pieces = clause.split(/(?<=[,;:])\s+/);
+  const result: string[] = [];
+  let buf = "";
+
+  for (const p of pieces) {
+    if (p.length > limit) {
+      if (buf) {
+        result.push(buf);
+        buf = "";
+      }
+      for (let i = 0; i < p.length; i += limit) {
+        result.push(p.slice(i, i + limit));
+      }
+      continue;
+    }
+    if (buf && buf.length + 1 + p.length > limit) {
+      result.push(buf);
+      buf = p;
+    } else {
+      buf = buf ? `${buf} ${p}` : p;
+    }
+  }
+  if (buf) result.push(buf);
+  return result;
+}
 
 function chunkTextForSpeech(cleanText: string): string[] {
   const chunker = new SentenceChunker();
@@ -22,9 +55,13 @@ function chunkTextForSpeech(cleanText: string): string[] {
   const tail = chunker.flush();
   if (tail) sentences.push(tail);
 
+  const normalizedSentences = sentences.flatMap((s) =>
+    splitOversizedClause(s, MAX_CHUNK_CHARS)
+  );
+
   const chunks: string[] = [];
   let current = "";
-  for (const s of sentences) {
+  for (const s of normalizedSentences) {
     if (!s) continue;
     if (current && current.length + 1 + s.length > MAX_CHUNK_CHARS) {
       chunks.push(current);
@@ -38,7 +75,7 @@ function chunkTextForSpeech(cleanText: string): string[] {
 }
 
 export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
-  const { languageCode = "en-IN", defaultEnabled = true } = options;
+  const { languageCode = "en-IN", defaultEnabled = true, onSpeechEnded } = options;
 
   const [voiceEnabled, setVoiceEnabled] = useState(defaultEnabled);
   const [isSpeaking, setIsSpeaking] = useState(false);
@@ -46,15 +83,26 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
   const [speakingMessageId, setSpeakingMessageId] = useState<string | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const sourceNodeRef = useRef<AudioBufferSourceNode | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sessionIdRef = useRef(0);
+  const onSpeechEndedRef = useRef(onSpeechEnded);
+  onSpeechEndedRef.current = onSpeechEnded;
 
   const stopSpeaking = useCallback(() => {
     sessionIdRef.current += 1;
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
+    }
+    if (sourceNodeRef.current) {
+      try {
+        sourceNodeRef.current.onended = null;
+        sourceNodeRef.current.stop();
+        sourceNodeRef.current.disconnect();
+      } catch {}
+      sourceNodeRef.current = null;
     }
     if (audioRef.current) {
       try {
@@ -104,6 +152,7 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
           setIsSynthesizing(false);
           setIsSpeaking(false);
           setSpeakingMessageId(null);
+          onSpeechEndedRef.current?.();
         }
         return;
       }
@@ -112,6 +161,15 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
         window.speechSynthesis.cancel();
         const utterance = new SpeechSynthesisUtterance(cleanText);
         utterance.lang = resolvedLang;
+        const voices = window.speechSynthesis.getVoices?.() || [];
+        const langPrefix = resolvedLang.split("-")[0].toLowerCase();
+        const matchedVoice =
+          voices.find((v) => v.lang.toLowerCase() === resolvedLang.toLowerCase()) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
+        if (matchedVoice) {
+          utterance.voice = matchedVoice;
+        }
+
         utterance.onstart = () => {
           if (sessionIdRef.current === sessionId) {
             setIsSynthesizing(false);
@@ -123,6 +181,7 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
             setIsSynthesizing(false);
             setIsSpeaking(false);
             setSpeakingMessageId(null);
+            onSpeechEndedRef.current?.();
           }
         };
         utterance.onerror = () => {
@@ -130,6 +189,7 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
             setIsSynthesizing(false);
             setIsSpeaking(false);
             setSpeakingMessageId(null);
+            onSpeechEndedRef.current?.();
           }
         };
         setIsSynthesizing(false);
@@ -139,6 +199,7 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
           setIsSynthesizing(false);
           setIsSpeaking(false);
           setSpeakingMessageId(null);
+          onSpeechEndedRef.current?.();
         }
       }
     },
@@ -147,6 +208,10 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
 
   const fetchChunkAudioBlob = useCallback(
     async (chunkText: string, resolvedLang: string, signal: AbortSignal): Promise<Blob | null> => {
+      const cacheKey = `${resolvedLang}|${chunkText}`;
+      const cached = clientClipCache.get(cacheKey);
+      if (cached) return cached;
+
       const timeoutController = new AbortController();
       const onParentAbort = () => timeoutController.abort();
       signal.addEventListener("abort", onParentAbort, { once: true });
@@ -167,7 +232,14 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
           return null;
         }
         const blob = await res.blob();
-        return blob.size > 0 ? blob : null;
+        if (blob.size === 0) return null;
+
+        if (clientClipCache.size >= MAX_CLIENT_CLIP_CACHE) {
+          const oldest = clientClipCache.keys().next().value;
+          if (oldest) clientClipCache.delete(oldest);
+        }
+        clientClipCache.set(cacheKey, blob);
+        return blob;
       } catch {
         return null;
       } finally {
@@ -179,7 +251,43 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
   );
 
   const playAudioBlob = useCallback(
-    (blob: Blob, sessionId: number): Promise<boolean> => {
+    async (blob: Blob, sessionId: number): Promise<boolean> => {
+      if (sessionIdRef.current !== sessionId) return false;
+
+      // Primary: shared pre-unlocked AudioContext bypasses mobile PWA gesture expiration
+      try {
+        const ctx = unlockAudioContext();
+        if (ctx && ctx.state !== "closed") {
+          if (ctx.state === "suspended") {
+            await ctx.resume().catch(() => {});
+          }
+          const arrayBuf = await blob.arrayBuffer();
+          if (sessionIdRef.current !== sessionId) return false;
+          const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+          if (sessionIdRef.current !== sessionId) return false;
+
+          return await new Promise<boolean>((resolve) => {
+            if (sessionIdRef.current !== sessionId) {
+              resolve(false);
+              return;
+            }
+            const source = ctx.createBufferSource();
+            source.buffer = decoded;
+            source.connect(ctx.destination);
+            sourceNodeRef.current = source;
+            source.onended = () => {
+              if (sourceNodeRef.current === source) {
+                sourceNodeRef.current = null;
+              }
+              resolve(sessionIdRef.current === sessionId);
+            };
+            source.start(0);
+          });
+        }
+      } catch {
+        // Fallback to HTMLAudioElement if Web Audio decode fails
+      }
+
       return new Promise((resolve) => {
         if (sessionIdRef.current !== sessionId) {
           resolve(false);
@@ -263,7 +371,6 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
           if (sessionIdRef.current !== sessionId || controller.signal.aborted) return;
 
           if (!blob) {
-            // Fallback to browser SpeechSynthesis for the remaining text
             const remainingText = chunks.slice(i).join(" ");
             speakWithBrowserFallback(remainingText, resolvedLang, sessionId);
             return;
@@ -293,6 +400,7 @@ export function useAgentVoiceOutput(options: UseAgentVoiceOutputOptions = {}) {
           setIsSynthesizing(false);
           setIsSpeaking(false);
           setSpeakingMessageId(null);
+          onSpeechEndedRef.current?.();
         }
       } catch {
         if (sessionIdRef.current === sessionId && !controller.signal.aborted) {
