@@ -109,8 +109,8 @@ export function NutriChat({ isiContext }: NutriChatProps) {
       .filter((m) => m.role === "assistant")
       .slice(-4)
       .map((m) => m.content),
-    onSubmitSpokenText: (spokenText, effectiveLang) =>
-      sendMessage(spokenText, "chat", isiContext ?? undefined, effectiveLang),
+    onSubmitSpokenText: (spokenText, effectiveLang, voiceMode) =>
+      sendMessage(spokenText, "chat", isiContext ?? undefined, effectiveLang, voiceMode),
   });
 
   const { handleAssistantReply } = voiceChat;
@@ -144,7 +144,8 @@ export function NutriChat({ isiContext }: NutriChatProps) {
       msg,
       "chat",
       isiContext ?? undefined,
-      voiceChat.getEffectiveLanguage()
+      voiceChat.getEffectiveLanguage(),
+      voiceChat.isVoiceCallActive
     );
   }
 
@@ -155,7 +156,8 @@ export function NutriChat({ isiContext }: NutriChatProps) {
       prompt.text,
       "intent" in prompt ? prompt.intent : "chat",
       isiContext ?? undefined,
-      voiceChat.getEffectiveLanguage()
+      voiceChat.getEffectiveLanguage(),
+      voiceChat.isVoiceCallActive
     );
   }
 

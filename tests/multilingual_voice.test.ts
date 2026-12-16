@@ -57,6 +57,10 @@ describe("Multilingual Voice & Sarvam Routing Cross-Verification", () => {
 
     const englishRule = buildMultilingualInstruction("What should I eat today?", "en-IN");
     assert.match(englishRule, /English/);
+
+    const voiceConciseRule = buildMultilingualInstruction("What exercise?", "kn-IN", true);
+    assert.match(voiceConciseRule, /VOICE CONVERSATION RULE/);
+    assert.match(voiceConciseRule, /Kannada \(kn-IN\)/);
   });
 
   test("SentenceChunker handles English and Indic delimiters cleanly for chunked TTS", () => {

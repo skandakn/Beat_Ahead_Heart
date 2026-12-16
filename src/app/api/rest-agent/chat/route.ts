@@ -187,7 +187,8 @@ export async function POST(request: Request) {
       recoveryContext = null,
       intent = "chat",
       languageCode,
-    } = body;
+      voiceMode,
+    } = body as ChatRequestBody & { voiceMode?: boolean };
 
     // Validate messages
     if (!Array.isArray(messages)) {
@@ -246,7 +247,8 @@ export async function POST(request: Request) {
     const lastUserText = llmMessages[llmMessages.length - 1]?.content ?? "";
     const langInstruction = buildMultilingualInstruction(
       lastUserText,
-      typeof languageCode === "string" ? languageCode : undefined
+      typeof languageCode === "string" ? languageCode : undefined,
+      Boolean(voiceMode)
     );
 
     // ── Build system prompt server-side (GEMINI_API_KEY never leaves the server)

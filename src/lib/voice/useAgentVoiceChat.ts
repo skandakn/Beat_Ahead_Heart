@@ -15,7 +15,11 @@ export interface UseAgentVoiceChatOptions {
   uiLocale?: string;
   isLoading: boolean;
   recentAssistantMessages: string[];
-  onSubmitSpokenText: (text: string, effectiveLanguage: string) => Promise<void> | void;
+  onSubmitSpokenText: (
+    text: string,
+    effectiveLanguage: string,
+    voiceMode: boolean
+  ) => Promise<void> | void;
   defaultVoiceEnabled?: boolean;
 }
 
@@ -141,7 +145,7 @@ export function useAgentVoiceChat(options: UseAgentVoiceChatOptions) {
             ? voiceLanguageRef.current
             : detectedLangRef.current || appBcp47;
 
-        void onSubmitRef.current(finalUtterance, effectiveLang);
+        void onSubmitRef.current(finalUtterance, effectiveLang, true);
       },
     });
 

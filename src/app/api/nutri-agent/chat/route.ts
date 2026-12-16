@@ -11,6 +11,7 @@ interface ChatRequestBody {
   intent: NutriIntent;
   googleFitNutrition?: Record<string, unknown> | null;
   languageCode?: string;
+  voiceMode?: boolean;
 }
 
 export async function POST(request: Request) {
@@ -23,6 +24,7 @@ export async function POST(request: Request) {
       intent = "chat",
       googleFitNutrition = null,
       languageCode,
+      voiceMode,
     } = body;
 
     if (!Array.isArray(messages)) {
@@ -54,7 +56,7 @@ export async function POST(request: Request) {
     }
 
     const lastUserText = llmMessages[llmMessages.length - 1]?.content ?? "";
-    const langInstruction = buildMultilingualInstruction(lastUserText, languageCode);
+    const langInstruction = buildMultilingualInstruction(lastUserText, languageCode, Boolean(voiceMode));
 
     // ── Build system prompt server-side (GEMINI_API_KEY never leaves the server)
     const systemInstruction = `${buildNutriSystemPrompt(

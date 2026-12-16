@@ -86,11 +86,15 @@ How can I help you interpret your physiological biomarkers today?`,
       .filter((m) => m.role === "assistant")
       .slice(-4)
       .map((m) => m.content),
-    onSubmitSpokenText: (spokenText, effectiveLang) =>
-      sendMessage(spokenText, effectiveLang),
+    onSubmitSpokenText: (spokenText, effectiveLang, voiceMode) =>
+      sendMessage(spokenText, effectiveLang, voiceMode),
   });
 
-  const sendMessage = async (text: string, languageOverride?: string) => {
+  const sendMessage = async (
+    text: string,
+    languageOverride?: string,
+    voiceMode?: boolean
+  ) => {
     if (!text.trim() || loading) return;
 
     const userMsg: VitalChatMessage = {
@@ -118,6 +122,7 @@ How can I help you interpret your physiological biomarkers today?`,
             trend: currentScore?.trend ?? "stable",
           },
           languageCode: languageOverride || voiceChat.getEffectiveLanguage(),
+          voiceMode: Boolean(voiceMode ?? voiceChat.isVoiceCallActive),
         }),
       });
 

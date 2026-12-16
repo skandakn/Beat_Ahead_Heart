@@ -148,7 +148,8 @@ export function localeToBcp47(locale?: string): string {
 
 export function buildMultilingualInstruction(
   userMessage: string,
-  requestedLang?: string
+  requestedLang?: string,
+  voiceMode?: boolean
 ): string {
   const detectedFromText = detectLanguageCodeFromText(userMessage);
   const effectiveLang =
@@ -157,10 +158,14 @@ export function buildMultilingualInstruction(
       ? requestedLang
       : undefined);
 
+  const voiceRule = voiceMode
+    ? ' VOICE CONVERSATION RULE: Keep your answer brief, natural, and direct for spoken voice playback (2 to 3 short sentences, under 45 words total). Avoid markdown bullets, asterisks, or long lists.'
+    : '';
+
   if (!effectiveLang || effectiveLang.startsWith('en')) {
-    return 'LANGUAGE RULE: Respond in clear, natural English. If the user writes in another language in a follow-up turn, seamlessly match their language.';
+    return `LANGUAGE RULE: Respond in clear, natural English. If the user writes in another language in a follow-up turn, seamlessly match their language.${voiceRule}`;
   }
 
   const label = getLanguageDisplayName(effectiveLang) || effectiveLang;
-  return `MULTILINGUAL RULE: The user is communicating in ${label} (${effectiveLang}). You MUST respond entirely in natural, conversational ${label} using its native script (avoid mixing English unless referring to standard units like BPM, mmHg, SpO2, or ISI). Keep sentences concise and clear for voice playback.`;
+  return `MULTILINGUAL RULE: The user is communicating in ${label} (${effectiveLang}). You MUST respond entirely in natural, conversational ${label} using its native script (avoid mixing English unless referring to standard units like BPM, mmHg, SpO2, or ISI). Keep sentences concise and clear for voice playback.${voiceRule}`;
 }

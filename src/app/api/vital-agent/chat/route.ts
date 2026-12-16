@@ -23,6 +23,7 @@ interface ChatRequestBody {
     trend?: string;
   };
   languageCode?: string;
+  voiceMode?: boolean;
 }
 
 function buildVitalSystemPrompt(vitals?: ChatRequestBody["vitals"], isiContext?: ChatRequestBody["isiContext"]): string {
@@ -58,14 +59,14 @@ BEHAVIORAL GUIDELINES:
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as ChatRequestBody;
-    const { messages, vitals, isiContext, languageCode } = body;
+    const { messages, vitals, isiContext, languageCode, voiceMode } = body;
 
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       return NextResponse.json({ error: "Missing or invalid messages." }, { status: 400 });
     }
 
     const lastUserMessage = messages[messages.length - 1]?.content ?? "";
-    const langInstruction = buildMultilingualInstruction(lastUserMessage, languageCode);
+    const langInstruction = buildMultilingualInstruction(lastUserMessage, languageCode, Boolean(voiceMode));
     const systemPrompt = `${buildVitalSystemPrompt(vitals, isiContext)}\n\n${langInstruction}`;
 
     try {

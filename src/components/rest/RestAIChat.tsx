@@ -133,15 +133,16 @@ export function RestAIChat() {
       .filter((m) => m.role === "assistant")
       .slice(-4)
       .map((m) => m.content),
-    onSubmitSpokenText: (spokenText, effectiveLang) =>
-      sendMessage(spokenText, "chat", effectiveLang),
+    onSubmitSpokenText: (spokenText, effectiveLang, voiceMode) =>
+      sendMessage(spokenText, "chat", effectiveLang, voiceMode),
   });
 
   // Send message to API
   async function sendMessage(
     text: string,
     intent: RestIntent = "chat",
-    languageOverride?: string
+    languageOverride?: string,
+    voiceMode?: boolean
   ): Promise<void> {
     const trimmed = text.trim();
     if (!trimmed || isLoading) return;
@@ -173,6 +174,7 @@ export function RestAIChat() {
           recoveryContext: recoveryState,
           intent,
           languageCode: languageOverride || voiceChat.getEffectiveLanguage(),
+          voiceMode: Boolean(voiceMode ?? voiceChat.isVoiceCallActive),
         }),
       });
 

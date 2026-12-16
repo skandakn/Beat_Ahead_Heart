@@ -30,7 +30,8 @@ interface NutriContextValue {
     text: string,
     intent?: NutriIntent,
     isiContext?: NutriISIContext,
-    languageCode?: string
+    languageCode?: string,
+    voiceMode?: boolean
   ) => Promise<void>;
   clearMessages: () => void;
   clearError: () => void;
@@ -102,7 +103,8 @@ export function NutriProvider({ children }: { children: React.ReactNode }) {
       text: string,
       intent: NutriIntent = "chat",
       isiContext?: NutriISIContext,
-      languageCode?: string
+      languageCode?: string,
+      voiceMode?: boolean
     ) => {
       const trimmed = text.trim();
       if (!trimmed) return;
@@ -142,6 +144,7 @@ export function NutriProvider({ children }: { children: React.ReactNode }) {
             intent,
             googleFitNutrition,
             languageCode,
+            voiceMode,
           }),
         });
 
